@@ -91,10 +91,8 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   const [avatarToggleOpen, setAvatarToggleOpen] = useState(false)
   const [avatarViewOpen, setAvatarViewOpen] = useState(false)
 
-  // When the toggle is turned off, close the avatar window too.
-  useEffect(() => {
-    if (!avatarToggleOpen) setAvatarViewOpen(false)
-  }, [avatarToggleOpen])
+  // When the toggle is turned off, close the avatar view too (handled in the
+  // toggle handler, not an effect, to avoid setState-in-effect lint).
 
   // Web Speech API refs
   const baseTextRef = useRef('')
@@ -681,7 +679,13 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           <AvatarToggle
             label={t('avatar')}
             isOpen={avatarToggleOpen}
-            onToggle={() => setAvatarToggleOpen((o) => !o)}
+            onToggle={() => {
+              setAvatarToggleOpen((o) => !o)
+              // Turning the toggle off also closes the avatar window.
+              if (avatarToggleOpen) {
+                setAvatarViewOpen(false)
+              }
+            }}
           />
         </div>
       </header>
