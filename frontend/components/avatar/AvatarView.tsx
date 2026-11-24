@@ -467,22 +467,10 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       className={panelClass}
       style={{ display: isOpen ? 'flex' : 'none' }}
     >
-      {/* Backdrop click to close — also unlocks AudioContext + triggers TTS */}
+      {/* Backdrop click to close — closes the panel only, no TTS triggered */}
       <button
         type="button"
-        onClick={() => {
-          onClose()
-          const el = getCurrentAudioElement()
-          if (!el || el.paused || el.ended) {
-            void speak({
-              id: 'avatar-panel',
-              text: captionText,
-              language: lang,
-            }).catch((err) => {
-              console.error('Avatar TTS playback failed:', err)
-            })
-          }
-        }}
+        onClick={onClose}
         className="absolute inset-0 z-10"
         aria-label="Close avatar panel"
         aria-hidden="true"
@@ -498,19 +486,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
           <span className="text-body-sm font-semibold text-on-surface">Tutor Avatar</span>
           <button
             type="button"
-            onClick={() => {
-              onClose()
-              const el = getCurrentAudioElement()
-              if (!el || el.paused || el.ended) {
-                void speak({
-                  id: 'avatar-panel',
-                  text: captionText,
-                  language: lang,
-                }).catch((err) => {
-                  console.error('Avatar TTS playback failed:', err)
-                })
-              }
-            }}
+            onClick={onClose}
             className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface-variant"
             aria-label="Close avatar"
           >

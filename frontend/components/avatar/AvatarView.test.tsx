@@ -6,6 +6,7 @@ import { AvatarView, VRM_SCALE } from './AvatarView'
 
 function renderAvatar({
   isOpen = true,
+  onClose = vi.fn(),
   lang = 'en',
   captionText = '',
   captionSpeaking = false,
@@ -14,7 +15,7 @@ function renderAvatar({
     <NextIntlClientProvider locale="en" messages={en}>
       <AvatarView
         isOpen={isOpen}
-        onClose={vi.fn()}
+        onClose={onClose}
         lang={lang}
         captionText={captionText}
         captionSpeaking={captionSpeaking}
@@ -60,6 +61,23 @@ describe('AvatarView', () => {
     const btn = screen.getByRole('button', { name: /Close avatar/ })
     fireEvent.click(btn)
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('backdrop click closes panel without calling speak', () => {
+    const onClose = vi.fn()
+    renderAvatar({ isOpen: true, onClose })
+    const backdrop = document.querySelector('button[aria-label="Close avatar panel"]')
+    expect(backdrop).toBeInTheDocument()
+    fireEvent.click(backdrop!)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('header close button closes panel without calling speak', () => {
+    const onClose = vi.fn()
+    renderAvatar({ isOpen: true, onClose })
+    const closeBtn = screen.getByRole('button', { name: 'Close avatar' })
+    fireEvent.click(closeBtn)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('uses a visible VRM scale (greater than the tiny 0.05 placeholder)', () => {
