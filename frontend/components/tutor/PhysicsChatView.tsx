@@ -15,11 +15,13 @@ import {
 import { SpeakButton } from '@/components/voice/SpeakButton'
 import { askTutor, getTutorSession, listTutorSessions, transcribeAudio } from '@/lib/api/endpoints'
 import { ApiError } from '@/lib/api/errors'
-import { stopSpeech } from '@/lib/voice/useSpeech'
+import { stopSpeech, useSpeech } from '@/lib/voice/useSpeech'
 import { PHYSICS_BOOK, type OpenBook, SubjectIcon, subjectLabel } from './subjects'
 import { TutorFigure } from './TutorFigure'
 import { TutorMarkdown } from './TutorMarkdown'
 import { TutorPageImage } from './TutorPageImage'
+import { AvatarToggle } from '@/components/avatar/AvatarToggle'
+import { AvatarView } from '@/components/avatar/AvatarView'
 import type {
   PageCitation,
   PhysicsChatMessage,
@@ -83,6 +85,17 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [ttsGender, setTtsGender] = useState<'female' | 'male'>('female')
   const [audioLevel, setAudioLevel] = useState(0)
+  // Avatar panel state: `avatarToggleOpen` is the button's dark/pressed state
+  // (controlled by AvatarToggle click only). `avatarViewOpen` controls whether
+  // AvatarView mounts — set to true only after the user sends a query.
+  const [avatarToggleOpen, setAvatarToggleOpen] = useState(false)
+  const [avatarViewOpen, setAvatarViewOpen] = useState(false)
+
+  // When the toggle is turned off, close the avatar window too.
+  useEffect(() => {
+    if (!avatarToggleOpen) setAvatarViewOpen(false)
+  }, [avatarToggleOpen])
+
   // Web Speech API refs
   const baseTextRef = useRef('')
   const finalTranscriptRef = useRef('')
@@ -96,6 +109,16 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   const [messages, setMessages] = useState<MessageWithCitations[]>([])
   const [previewPage, setPreviewPage] = useState<number | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+
+  // Shared TTS player state, used to drive closed captions in sync with the
+  // currently speaking assistant message. `speech.id` matches
+  // `assistant-${index}` of the message being spoken.
+  const speech = useSpeech()
+  const speakingMsgIdx = speech.id ? Number(speech.id.replace('assistant-', '')) : -1
+  const captionText = speakingMsgIdx >= 0 && speakingMsgIdx < messages.length
+    ? messages[speakingMsgIdx]?.content ?? ''
+    : ''
+  const captionSpeaking = speech.status === 'playing' || speech.status === 'paused'
   /**
    * The server-assigned session. Held in a ref rather than state because it is
    * read inside the streaming loop and never rendered - as state, the loop
@@ -140,6 +163,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   async function handleSend(textToSend?: string) {
     const query = (textToSend ?? input).trim()
     if (!query || loading) return
+
+    // Sending a question opens the avatar window (if the toggle is on) so the
+    // student sees an idle avatar while the answer is being generated.
+    setAvatarViewOpen(true)
 
     // Sending a question ends any reply that is still being read aloud.
     stopSpeech()
@@ -556,8 +583,9 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   }
 
   return (
-    <div className="flex h-[80vh] max-h-[750px] w-full flex-col overflow-hidden rounded-xl bg-surface-container-lowest shadow-2xl">
-      {/* Header */}
+    <>
+      <div className="flex h-[80vh] max-h-[750px] w-full flex-col overflow-hidden rounded-xl bg-surface-container-lowest shadow-2xl">
+        {/* Header */}
       <header className="flex items-center justify-between border-b border-outline-variant/30 bg-surface-container-low px-4 py-3 sm:px-6">
         <div className="flex items-center gap-3">
           <button
@@ -648,6 +676,13 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           >
             <CloseIcon className="h-5 w-5" />
           </button>
+
+          {/* Avatar toggle — icon-only, no visible text */}
+          <AvatarToggle
+            label={t('avatar')}
+            isOpen={avatarToggleOpen}
+            onToggle={() => setAvatarToggleOpen((o) => !o)}
+          />
         </div>
       </header>
 
@@ -984,5 +1019,16 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         </div>
       )}
     </div>
+
+    {avatarViewOpen && (
+      <AvatarView
+        isOpen={avatarToggleOpen}
+        onClose={() => setAvatarViewOpen(false)}
+        lang={lang}
+        captionText={captionText}
+        captionSpeaking={captionSpeaking}
+      />
+    )}
+    </>
   )
 }

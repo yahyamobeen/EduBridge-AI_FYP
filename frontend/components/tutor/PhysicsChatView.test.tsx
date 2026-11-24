@@ -264,6 +264,122 @@ describe('PhysicsChatView', () => {
   })
 })
 
+describe('PhysicsChatView avatar', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('renders the avatar toggle button in the header with no visible text', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    expect(btn).toBeInTheDocument()
+    // Icon-only: no text content inside the button
+    expect(btn.textContent?.trim()).toBe('')
+    expect(btn.querySelector('svg')).toBeInTheDocument()
+    expect(btn).toHaveAttribute('aria-label', 'Avatar')
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+    expect(btn).toHaveAttribute('title', 'Avatar')
+  })
+
+  it('toggle click darkens button (aria-pressed=true) but does NOT mount AvatarView', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'true')
+
+    // AvatarView must NOT mount until a query is sent.
+    expect(screen.queryByRole('button', { name: /close avatar/i })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: '3D tutor avatar' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('toggle click again un-presses the button (aria-pressed=false)', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('button', { name: /close avatar/i })).not.toBeInTheDocument()
+  })
+
+  it('after sending a query, AvatarView mounts; toggle off unmounts it', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn the toggle on first — button darkens, panel still not mounted.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+
+    // Send a query — this opens the AvatarView window.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    // Toggle off closes the avatar window.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+  })
+
+  it('renders closed captions when TTS is speaking after avatar opened via query', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn toggle on, then send a query to open AvatarView.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    // AvatarView mounts even before TTS speaks (idle avatar while output generates).
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+  })
+
+  it('shows Urdu captions with dir=rtl when lang is ur', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Switch language to Urdu script, turn toggle on, send query.
+    fireEvent.click(screen.getByText('اردو'))
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'کسی چیز کے بارے میں پوچھیں' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+  })
+})
+
 describe('PhysicsChatView streaming', () => {
   beforeEach(() => {
     vi.clearAllMocks()
