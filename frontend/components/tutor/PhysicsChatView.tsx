@@ -15,7 +15,7 @@ import {
 import { SpeakButton } from '@/components/voice/SpeakButton'
 import { askTutor, getTutorSession, listTutorSessions, transcribeAudio } from '@/lib/api/endpoints'
 import { ApiError } from '@/lib/api/errors'
-import { stopSpeech, useSpeech } from '@/lib/voice/useSpeech'
+import { stopSpeech, speak, useSpeech } from '@/lib/voice/useSpeech'
 import { PHYSICS_BOOK, type OpenBook, SubjectIcon, subjectLabel } from './subjects'
 import { TutorFigure } from './TutorFigure'
 import { TutorMarkdown } from './TutorMarkdown'
@@ -107,6 +107,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   const [messages, setMessages] = useState<MessageWithCitations[]>([])
   const [previewPage, setPreviewPage] = useState<number | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  // Tracks the assistant message text as it streams in, so the `done` handler
+  // can read it synchronously (setMessages callbacks run during render, too
+  // late to capture the final text).
+  const streamingTextRef = useRef('')
 
   // Shared TTS player state, used to drive closed captions in sync with the
   // currently speaking assistant message. `speech.id` matches
@@ -192,6 +196,7 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           // which pages were found while the prose is still being written.
           const frame = data as TutorPagesEvent
           started = true
+          streamingTextRef.current = ''
           setLoading(false)
           setMessages([
             ...updatedMessages,
@@ -206,6 +211,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           ])
         } else if (event === 'token') {
           const { text } = data as TutorTokenEvent
+          // Track the streaming text synchronously in a ref so the `done`
+          // handler can read it immediately (setMessages callbacks run during
+          // render, too late for the auto-TTS check).
+          streamingTextRef.current += text
           // Append to the LAST message only, rebuilding from `updatedMessages`
           // each time, so a re-render mid-stream cannot duplicate the turn.
           setMessages((current) => {
@@ -236,22 +245,34 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         } else if (event === 'done') {
           const frame = data as TutorDoneEvent
           sessionIdRef.current = frame.session_id
+          let assistantIdx = -1
           setMessages((current) => {
             const next = [...current]
             const last = next[next.length - 1]
             if (last && last.role === 'assistant') {
+              assistantIdx = next.length - 1
               next[next.length - 1] = {
                 ...last,
                 streaming: false,
-                // A failure AFTER the first byte cannot change the HTTP status,
-                // so it arrives here. The citations and partial text stay on
-                // screen - they are real - and the turn is marked so the
-                // student is not left thinking the answer finished.
                 ...(frame.error ? { error: true } : {}),
               }
             }
             return next
           })
+
+          // Auto-trigger TTS when avatar toggle is on and response completed successfully.
+          // streamingTextRef.current holds the final text (set during token events),
+          // since setMessages callbacks run during render — too late to read here.
+          if (avatarToggleOpen && !frame.error && streamingTextRef.current.trim()) {
+            void speak({
+              id: `assistant-${assistantIdx}`,
+              text: streamingTextRef.current,
+              language: lang,
+              gender: ttsGender,
+            }).catch((err) => {
+              console.error('Avatar auto-TTS failed:', err)
+            })
+          }
         }
       }
 

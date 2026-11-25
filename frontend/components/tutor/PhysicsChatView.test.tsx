@@ -15,6 +15,14 @@ vi.mock('@/lib/api/endpoints', () => ({
   tutorPagePath: (bookId: string, page: number) => `/tutor/books/${bookId}/pages/${page}`,
 }))
 
+vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/voice/useSpeech')>()
+  return {
+    ...actual,
+    speak: vi.fn().mockResolvedValue(undefined),
+  }
+})
+
 // TutorFigure fetches the crop through the authenticated client, because the figure
 // route is owner-scoped and an `<img>` cannot send a bearer token. Only `apiFetch` is
 // stubbed; the rest of the client stays real.
@@ -25,6 +33,7 @@ vi.mock('@/lib/api/client', async (importOriginal) => ({
 
 import { askTutor, getTutorSession, listTutorSessions } from '@/lib/api/endpoints'
 import { apiFetch } from '@/lib/api/client'
+import { speak } from '@/lib/voice/useSpeech'
 import type { PageCitation, RetrieverTier, TurnIntent } from '@/lib/api/types'
 
 /**
@@ -377,6 +386,57 @@ describe('PhysicsChatView avatar', () => {
     await waitFor(() => {
       expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
     })
+  })
+
+  it('auto-triggers TTS when LLM response completes and avatar toggle is on', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn avatar toggle on.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    // Send a query — AvatarView mounts, stream completes, TTS auto-triggers.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalled()
+    })
+  })
+
+  it('does NOT auto-trigger TTS when avatar toggle is off', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Do NOT turn avatar toggle on.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    expect(speak).not.toHaveBeenCalled()
   })
 })
 
