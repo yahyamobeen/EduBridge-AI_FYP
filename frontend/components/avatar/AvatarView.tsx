@@ -174,8 +174,12 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       setIsInitializing(true)
       setError(null)
 
+      // Guard against zero-size container (not laid out yet) so the canvas is never 0x0.
+      const width = container.clientWidth || 400
+      const height = container.clientHeight || 300
+
       const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-      renderer.setSize(container.clientWidth, container.clientHeight)
+      renderer.setSize(width, height)
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       container.appendChild(renderer.domElement)
       rendererRef.current = renderer
@@ -184,7 +188,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       scene.background = new THREE.Color(0x121212)
       sceneRef.current = scene
 
-      const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 100)
+      const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100)
       camera.position.set(0, 1.4, 3.0)
       camera.lookAt(0, 0.9, 0)
       cameraRef.current = camera
@@ -253,9 +257,9 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
                 // Resting pose: rotate upper arms down into a natural position.
                 const humanoid = vrm.humanoid
                 if (humanoid) {
-                  const leftArm = humanoid.getBoneNode('leftUpperArm')
-                  const rightArm = humanoid.getBoneNode('rightUpperArm')
-                  const spine = humanoid.getBoneNode('spine')
+                  const leftArm = humanoid.getRawBoneNode('leftUpperArm')
+                  const rightArm = humanoid.getRawBoneNode('rightUpperArm')
+                  const spine = humanoid.getRawBoneNode('spine')
                   if (leftArm) {
                     leftUpperArmRef.current = leftArm
                     leftArm.rotation.z = -1.1 // ~63 degrees
@@ -325,7 +329,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
         setError(err instanceof Error ? err.message : 'WebGL initialization failed')
       }, 0)
     }
-  }, [isOpen, buildPrimitiveHead, hasVrm, modelLoaded])
+  }, [isOpen, buildPrimitiveHead])
 
   // Initialize Three.js when the panel opens; dispose when it closes/unmounts.
   useEffect(() => {
