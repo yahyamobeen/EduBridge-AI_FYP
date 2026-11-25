@@ -329,7 +329,14 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
         setError(err instanceof Error ? err.message : 'WebGL initialization failed')
       }, 0)
     }
-  }, [isOpen, buildPrimitiveHead])
+  },
+  // hasVrm/modelLoaded are deliberately excluded: including them recreates
+  // initThree on every VRM load state change, causing a dispose/re-init loop
+  // that makes the avatar vanish. They are read as stale values in the timeout
+  // fallback, which is acceptable — the timeout is a last-resort fallback.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [isOpen, buildPrimitiveHead]
+)
 
   // Initialize Three.js when the panel opens; dispose when it closes/unmounts.
   useEffect(() => {
