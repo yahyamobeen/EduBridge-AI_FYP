@@ -582,26 +582,42 @@ display.
 **Components:**
 - `AvatarToggle` (`components/avatar/AvatarToggle.tsx`) — icon-only toggle button (`aria-label`,
   `aria-pressed`, `title`), no visible text.
-- `AvatarView` (`components/avatar/AvatarView.tsx`) — Three.js canvas container with
-  `OrbitControls`, loads `Avatar.vrm` via `VRMLoaderPlugin` or falls back to a stylized primitive
-  head/face with animated jaw mesh. On VRM load, rotates `leftUpperArm`/`rightUpperArm` humanoid
-  bones into a resting pose, calls `vrm.update(delta)` each frame, and runs procedural idle
-  animation (breathing on `spine`, blinking via `expressionManager`). Full WebGL disposal on
-  unmount. Error fallback via `AvatarErrorFallback`. Triggers TTS playback on panel open/click
-  (unlocks `AudioContext` on first user gesture).
+- `AvatarView` (`components/avatar/AvatarView.tsx`) — Three.js canvas mounted inside the panel's
+  viewport element (not the overlay), with `OrbitControls`, loads `Avatar.vrm` via
+  `VRMLoaderPlugin` or falls back to a stylized primitive head/face with animated jaw mesh. On
+  VRM load, poses `leftUpperArm`/`rightUpperArm` down out of the T-pose via the normalized humanoid
+  bones (raw-bone fallback), frames the model chest-up with headroom so the hair stays in frame
+  (`computeChestUpFraming` on the bounding box: frame covers the top 75% plus 6% headroom), calls
+  `vrm.update(delta)` each frame, and runs procedural body language from `avatarMotion.ts`
+  (`applyIdlePose`: head sway/pitch, spine breathing, arm drift, forearm hand motion; nod while
+  speaking; plus blinking via `expressionManager`; `applySpeakingGesture`: alternating forearm
+  lift while TTS plays, touching only arm bones so it composes with lip-sync). Full WebGL disposal on unmount/close (canvas removed,
+  `renderer.dispose()` + `forceContextLoss()`). Error fallback via `AvatarErrorFallback`.
+  Accepts `autoSpeakId`/`autoSpeakText` and starts `speak()` for that message exactly once the
+  model is loaded.
 - `LipSyncEngine` (`components/avatar/LipSyncEngine.ts`) — Web Audio `AnalyserNode` + RMS
   amplitude-to-viseme mapping; drives VRM `expressionManager` for visemes, primitive jaw-mesh
   scale fallback. Resets all expressions to 0 when speech ends.
 - `ClosedCaptions` (`components/avatar/ClosedCaptions.tsx`) — YouTube-style bottom-center pill
-  captions, sentence-split, LTR/RTL, Markdown stripped.
+  captions, sentence-split, driven by the shared audio element's `currentTime` NORMALIZED to the
+  clip's real `duration` (chars/14s estimate only sets the proportions, so captions track the
+  actual speech for the whole clip), LTR/RTL, Markdown stripped.
 - `AvatarErrorFallback` (`components/avatar/AvatarErrorFallback.tsx`) — shown when WebGL or the
   model fails; TTS audio continues uninterrupted.
+- `avatarMotion.ts` (`components/avatar/avatarMotion.ts`) — pure, unit-tested helpers:
+  `computeChestUpFraming` (chest-up camera/target from the VRM bounding box, with headroom above
+  the box top so hair is never cropped) and `applyIdlePose` / `applySpeakingGesture` (head
+  sway/pitch, breathing, arm drift, forearm hand motion, alternating speaking gesture;
+  null-safe for the primitive fallback).
 
 **Dependencies:** `three`, `@pixiv/three-vrm` (all in `frontend/package.json`).
 Asset: `public/Avatar.vrm` (optional — graceful fallback to primitive head when absent).
 
-**Positioning:** desktop — collapsible side panel alongside the chat; mobile — compact top-pinned
-drawer / bottom sheet that does not block reading.
+**Positioning:** a white translucent (`bg-white/40` overlay, `bg-white/85` panel) modal centered
+on screen (`items-center justify-center`, `max-w-md`, `lg:h-[80vh] lg:rounded-2xl`); the canvas
+background is transparent so the panel shows through. Each assistant message also has an
+`avatarRead` icon button next to `SpeakButton` that opens this window and reads that answer once
+the avatar is loaded.
 
 No new backend endpoints are required; lip-sync is derived client-side from the existing
 `POST /voice/speak` audio stream.

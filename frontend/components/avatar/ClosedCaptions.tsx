@@ -21,22 +21,14 @@ function stripMarkdown(text: string): string {
     .trim()
 }
 
-/** Splits spoken text into sentences for caption display. */
+/** Splits spoken text into clean sentences for caption display. */
 function splitIntoSentences(text: string): string[] {
-  return text
-    .split(/([.!?।؟]+(?:\s|$))/)
-    .reduce<string[]>((acc, part, idx, arr) => {
-      if (!part.trim()) return acc
-      const combined = part + (arr[idx + 1] ?? '')
-      const last = acc[acc.length - 1]
-      if (last && /[.!?।؟]\s*$/.test(last.trim()) && !/[.!?।؟]$/.test(part.trim())) {
-        acc[acc.length - 1] = (last + ' ' + combined).trim()
-      } else {
-        acc.push(combined.trim())
-      }
-      return acc
-    }, [])
-    .filter((s) => s.length > 0)
+  return (
+    text
+      .match(/[^.!?۔؟]+[.!?۔؟]+(?:\s|$)|[^.!?۔؟]+$/g)
+      ?.map((s) => s.trim())
+      .filter((s) => s.length > 0) ?? []
+  )
 }
 
 /** Average speaking characters per second, used to estimate sentence duration. */
@@ -93,10 +85,19 @@ export function ClosedCaptions({ text, lang, speaking }: Props) {
         ? el.currentTime
         : (performance.now() - sentenceStartTimeRef.current) / 1000
       let total = 0
+      for (const d of sentenceDurationsRef.current) total += d
+      // Normalize the chars/14s estimate timeline to the REAL clip duration,
+      // so caption boundaries stay proportional to the actual speech for the
+      // whole clip (the raw estimate drifts, worst near the end). Falls back
+      // to the raw estimate when duration is not known yet (scale = 1).
+      const scale =
+        el && Number.isFinite(el.duration) && el.duration > 0 ? total / el.duration : 1
+      const scaled = elapsed * scale
       let idx = 0
+      let acc = 0
       for (let i = 0; i < sentenceDurationsRef.current.length; i++) {
-        total += sentenceDurationsRef.current[i] ?? 0
-        if (elapsed < total) {
+        acc += sentenceDurationsRef.current[i] ?? 0
+        if (scaled < acc) {
           idx = i
           break
         }
@@ -104,7 +105,7 @@ export function ClosedCaptions({ text, lang, speaking }: Props) {
       }
       setCurrentIndex(Math.min(idx, sentences.length - 1))
 
-      if (elapsed < total) {
+      if (scaled < total) {
         rafId = requestAnimationFrame(tick)
       } else {
         setCurrentIndex(sentences.length - 1)

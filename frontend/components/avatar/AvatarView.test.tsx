@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextIntlClientProvider } from 'next-intl'
+import * as THREE from 'three'
 import en from '@/messages/en.json'
 import { AvatarView, VRM_SCALE } from './AvatarView'
 
@@ -46,11 +47,24 @@ vi.mock('three/examples/jsm/controls/OrbitControls.js', () => ({
   },
 }))
 
+// gltfEnv.resolve controls whether the loader's onLoad fires with a fake VRM
+// (modelLoaded becomes true); when false the model is still loading.
+// gltfEnv.vrm lets a test supply its own fake vrm (e.g. with a humanoid).
+const gltfEnv = vi.hoisted(() => ({ resolve: false, vrm: null as unknown }))
+
 vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   GLTFLoader: class {
     register() {}
-    // Never calls onLoad/onError: the primitive fallback stays up for the test.
-    load() {}
+    load(_url: string, onLoad?: (gltf: unknown) => void) {
+      if (gltfEnv.resolve) {
+        // A real THREE.Group as the scene (scene.add/traverse must work) plus
+        // the update() the render loop calls. No SkinnedMesh child, so the
+        // humanoid posing block is skipped unless gltfEnv.vrm provides one.
+        const vrm = gltfEnv.vrm ?? { scene: new THREE.Group(), update() {} }
+        onLoad?.({ userData: { vrm } })
+      }
+      // Otherwise never calls onLoad/onError: the model is still loading.
+    }
   },
 }))
 
@@ -78,6 +92,8 @@ vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
 beforeEach(() => {
   webgl.fail = true
   webgl.createdRenderers.length = 0
+  gltfEnv.resolve = false
+  gltfEnv.vrm = null
   speechMock.speak.mockClear()
   speechMock.el = null
 })
@@ -90,6 +106,8 @@ function renderAvatar({
   captionSpeaking = false,
   speechStatus,
   ttsGender,
+  autoSpeakId,
+  autoSpeakText,
 }: {
   isOpen?: boolean
   onClose?: () => void
@@ -98,6 +116,8 @@ function renderAvatar({
   captionSpeaking?: boolean
   speechStatus?: string
   ttsGender?: string
+  autoSpeakId?: string | null
+  autoSpeakText?: string
 } = {}) {
   return render(
     <NextIntlClientProvider locale="en" messages={en}>
@@ -109,6 +129,8 @@ function renderAvatar({
         captionSpeaking={captionSpeaking}
         speechStatus={speechStatus}
         ttsGender={ttsGender}
+        autoSpeakId={autoSpeakId}
+        autoSpeakText={autoSpeakText}
       />
     </NextIntlClientProvider>,
   )
@@ -201,8 +223,69 @@ describe('AvatarView', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('auto-speaks autoSpeakText once the avatar model has loaded', async () => {
+    webgl.fail = false
+    gltfEnv.resolve = true
+    renderAvatar({ isOpen: true, autoSpeakId: 'assistant-0', autoSpeakText: 'Hello there.' })
+    await waitFor(() => {
+      expect(speechMock.speak).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'assistant-0', text: 'Hello there.' }),
+      )
+    })
+  })
+
+  it('does not auto-speak before the model is loaded', () => {
+    webgl.fail = false
+    gltfEnv.resolve = false // loader never resolves: modelLoaded stays false
+    renderAvatar({ isOpen: true, autoSpeakId: 'assistant-0', autoSpeakText: 'Hello there.' })
+    expect(speechMock.speak).not.toHaveBeenCalled()
+  })
+
   it('uses a visible VRM scale (greater than the tiny 0.05 placeholder)', () => {
     expect(VRM_SCALE).toBeGreaterThan(0.05)
+  })
+
+  it('poses the arms down (not T-pose) via humanoid bones even without a SkinnedMesh child', async () => {
+    webgl.fail = false
+    const makeBone = () => ({
+      rotation: { x: 0, y: 0, z: 0 },
+      position: { x: 0, y: 0, z: 0 },
+      updateMatrixWorld() {},
+    })
+    const bones = {
+      leftUpperArm: makeBone(),
+      rightUpperArm: makeBone(),
+      leftLowerArm: makeBone(),
+      rightLowerArm: makeBone(),
+      head: makeBone(),
+      spine: makeBone(),
+    }
+    gltfEnv.vrm = {
+      // Deliberately no SkinnedMesh child: the pose must still be applied.
+      scene: new THREE.Group(),
+      humanoid: {
+        getNormalizedBoneNode: (name: string) =>
+          (bones as Record<string, ReturnType<typeof makeBone>>)[name] ?? null,
+        getRawBoneNode: (name: string) =>
+          (bones as Record<string, ReturnType<typeof makeBone>>)[name] ?? null,
+      },
+      update() {},
+    }
+    gltfEnv.resolve = true
+
+    renderAvatar({ isOpen: true })
+
+    await waitFor(() => {
+      // Arms rotated well down from the horizontal T-pose.
+      expect(Math.abs(bones.leftUpperArm.rotation.z)).toBeGreaterThan(0.5)
+      expect(Math.abs(bones.rightUpperArm.rotation.z)).toBeGreaterThan(0.5)
+    })
+    // Left arm rotates one way, right arm the other (symmetric down-pose).
+    expect(bones.leftUpperArm.rotation.z).toBeLessThan(0)
+    expect(bones.rightUpperArm.rotation.z).toBeGreaterThan(0)
+    // Forearm bones resolve too, so the idle/gesture animation can move the hands.
+    expect(bones.leftLowerArm).toBeDefined()
+    expect(bones.rightLowerArm).toBeDefined()
   })
 
   it('appends the WebGL canvas inside the avatar viewport, not the outer overlay', () => {
@@ -210,6 +293,42 @@ describe('AvatarView', () => {
     renderAvatar({ isOpen: true })
     const viewport = screen.getByLabelText('avatar viewport')
     expect(viewport.querySelector('canvas')).not.toBeNull()
+  })
+
+  it('renders a white translucent centered window: overlay centers a white panel', () => {
+    renderAvatar({ isOpen: true })
+    const panel = screen.getByRole('region', { name: '3D tutor avatar' })
+    const overlay = panel.parentElement
+    expect(overlay).not.toBeNull()
+    expect(overlay!.className).toContain('bg-white/40')
+    expect(overlay!.className).toContain('items-center')
+    expect(overlay!.className).toContain('justify-center')
+
+    const panelTokens = panel.className.split(/\s+/)
+    expect(panelTokens).toContain('bg-white/85')
+    expect(panelTokens).not.toContain('lg:w-1/3')
+    expect(panelTokens).not.toContain('border-s')
+
+    const viewport = screen.getByLabelText('avatar viewport')
+    expect(viewport.className).toContain('bg-transparent')
+    expect(viewport.className).not.toContain('bg-surface-container-low')
+
+    const closeBtn = screen.getByRole('button', { name: 'Close avatar' })
+    expect(closeBtn.className).toContain('hover:bg-slate-100')
+    expect(closeBtn.className).toContain('text-slate-700')
+    const header = closeBtn.parentElement!
+    expect(header.className).toContain('border-slate-200')
+    expect(header.className).toContain('bg-white/60')
+    expect(screen.getByText('Tutor Avatar').className).toContain('text-slate-900')
+  })
+
+  it('keeps captions centered (inset-x-0) in RTL Urdu', () => {
+    renderAvatar({ isOpen: true, lang: 'ur', captionText: 'سلام', captionSpeaking: true })
+    expect(screen.getByText('سلام')).toBeInTheDocument()
+    const wrapper = document.querySelector('.inset-x-0')
+    expect(wrapper).not.toBeNull()
+    expect(wrapper!.className).toContain('inset-x-0')
+    expect(wrapper!.className).toContain('justify-center')
   })
 
   it('disposes the WebGL context and removes the old canvas on close/reopen', () => {

@@ -5,12 +5,16 @@ import en from '@/messages/en.json'
 import { ClosedCaptions } from './ClosedCaptions'
 
 const { fakeAudio } = vi.hoisted(() => ({
-  fakeAudio: { currentTime: 0, paused: false } as unknown as HTMLAudioElement,
+  fakeAudio: {
+    currentTime: 0,
+    paused: false,
+    duration: Number.NaN,
+  } as { currentTime: number; paused: boolean; duration: number },
 }))
 
 vi.mock('@/lib/voice/useSpeech', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/voice/useSpeech')>()),
-  getCurrentAudioElement: () => fakeAudio,
+  getCurrentAudioElement: () => fakeAudio as unknown as HTMLAudioElement,
 }))
 
 function renderCaptions({
@@ -79,5 +83,55 @@ describe('ClosedCaptions', () => {
       expect(screen.getByText('Second sentence here.')).toBeInTheDocument(),
     )
     fakeAudio.currentTime = 0
+  })
+
+  it('normalizes caption timing to the real audio duration (halfway through a long clip shows the middle sentence)', async () => {
+    fakeAudio.currentTime = 0
+    fakeAudio.duration = 12 // real clip is much longer than the ~3.2s char estimate
+    renderCaptions({ text: 'Aaa bbb. Ccc ddd. Eee fff.' })
+
+    expect(screen.getByText('Aaa bbb.')).toBeInTheDocument()
+
+    // Halfway through the real 12s audio -> halfway through the estimated
+    // timeline -> a middle sentence, NOT the last one (old code showed the
+    // last sentence here because 6s > the whole 3.2s estimate).
+    fakeAudio.currentTime = 6
+    await waitFor(() =>
+      expect(screen.getByText('Ccc ddd.')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('Eee fff.')).not.toBeInTheDocument()
+
+    // Near the end of the real clip -> last sentence.
+    fakeAudio.currentTime = 11.5
+    await waitFor(() =>
+      expect(screen.getByText('Eee fff.')).toBeInTheDocument(),
+    )
+    fakeAudio.currentTime = 0
+    fakeAudio.duration = Number.NaN
+  })
+
+  it('falls back to the raw estimate when audio duration is not finite', async () => {
+    fakeAudio.currentTime = 0
+    fakeAudio.duration = Number.NaN
+    renderCaptions({ text: 'First sentence here. Second sentence here.' })
+
+    fakeAudio.currentTime = 3.5 // raw estimate path (no scaling)
+    await waitFor(() =>
+      expect(screen.getByText('Second sentence here.')).toBeInTheDocument(),
+    )
+    fakeAudio.currentTime = 0
+  })
+
+  it('keeps a single sentence visible for the whole clip', async () => {
+    fakeAudio.currentTime = 0
+    fakeAudio.duration = 10
+    renderCaptions({ text: 'Only one sentence here.' })
+
+    fakeAudio.currentTime = 9
+    await waitFor(() =>
+      expect(screen.getByText('Only one sentence here.')).toBeInTheDocument(),
+    )
+    fakeAudio.currentTime = 0
+    fakeAudio.duration = Number.NaN
   })
 })

@@ -1011,7 +1011,8 @@
       "stop": "Stop",
       "pause": "Pause",
       "resume": "Resume",
-      "avatar": "Avatar"
+      "avatar": "Avatar",
+      "avatarRead": "Read in avatar"
     }
   },
   "errorPage": {

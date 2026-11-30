@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { useTranslations } from 'next-intl'
 import {
   ArrowLeftIcon,
+  AvatarIcon,
   BookIcon,
   CloseIcon,
   HistoryIcon,
@@ -90,6 +91,11 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   // AvatarView mounts — set to true only after the user sends a query.
   const [avatarToggleOpen, setAvatarToggleOpen] = useState(false)
   const [avatarViewOpen, setAvatarViewOpen] = useState(false)
+  // Set by the per-answer avatar button: the message AvatarView should read aloud
+  // once its model has loaded. `id` is `assistant-${index}`, matching SpeakButton.
+  const [avatarAutoSpeak, setAvatarAutoSpeak] = useState<{ id: string; text: string } | null>(
+    null,
+  )
 
   // When the toggle is turned off, close the avatar view too (handled in the
   // toggle handler, not an effect, to avoid setState-in-effect lint).
@@ -863,19 +869,35 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
                 `isDegraded`.
               */}
               {!msg.streaming && msg.role === 'assistant' && !msg.error && msg.content && (
-                <SpeakButton
-                  id={`assistant-${index}`}
-                  text={msg.content}
-                  language={lang}
-                  gender={ttsGender}
-                  labels={{
-                    speak: t('speak'),
-                    stop: t('stop'),
-                    pause: t('pause'),
-                    resume: t('resume'),
-                  }}
-                  className="mt-2"
-                />
+                <div className="mt-2 flex items-center gap-1">
+                  <SpeakButton
+                    id={`assistant-${index}`}
+                    text={msg.content}
+                    language={lang}
+                    gender={ttsGender}
+                    labels={{
+                      speak: t('speak'),
+                      stop: t('stop'),
+                      pause: t('pause'),
+                      resume: t('resume'),
+                    }}
+                  />
+                  {/* Opens the avatar window and asks it to read this answer
+                      once the avatar model has loaded. */}
+                  <button
+                    type="button"
+                    aria-label={t('avatarRead')}
+                    title={t('avatarRead')}
+                    onClick={() => {
+                      setAvatarToggleOpen(true)
+                      setAvatarViewOpen(true)
+                      setAvatarAutoSpeak({ id: `assistant-${index}`, text: msg.content })
+                    }}
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-outline bg-surface text-on-surface transition-colors hover:border-primary hover:bg-surface-container-high"
+                  >
+                    <AvatarIcon className="h-5 w-5" />
+                  </button>
+                </div>
               )}
 
               {isDegraded(msg) && (
@@ -1086,6 +1108,8 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         captionSpeaking={captionSpeaking}
         speechStatus={speech.status}
         ttsGender={ttsGender}
+        autoSpeakId={avatarAutoSpeak?.id ?? null}
+        autoSpeakText={avatarAutoSpeak?.text ?? ''}
       />
     )}
     </>

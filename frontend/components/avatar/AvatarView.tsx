@@ -8,6 +8,7 @@ import { VRMLoaderPlugin, VRM } from '@pixiv/three-vrm'
 import { LipSyncEngine } from './LipSyncEngine'
 import { ClosedCaptions } from './ClosedCaptions'
 import { AvatarErrorFallback } from './AvatarErrorFallback'
+import { applyIdlePose, applySpeakingGesture, computeChestUpFraming } from './avatarMotion'
 import { getCurrentAudioElement, speak } from '@/lib/voice/useSpeech'
 
 /** Scale applied to the loaded VRM skinned mesh. Tuned so the model is visible
@@ -29,6 +30,10 @@ type Props = {
   speechStatus?: string
   /** TTS voice gender, forwarded to speak() so re-triggered clips match the toggle. */
   ttsGender?: string
+  /** Message id the avatar should read aloud once the model is loaded (per-answer button). */
+  autoSpeakId?: string | null
+  /** Text of the message `autoSpeakId` refers to. */
+  autoSpeakText?: string
 }
 
 /**
@@ -43,7 +48,7 @@ type Props = {
  * Full WebGL disposal on unmount / close. Graceful error fallback if WebGL
  * or the model fails to load — TTS audio continues uninterrupted.
  */
-export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking, speechStatus, ttsGender }: Props) {
+export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking, speechStatus, ttsGender, autoSpeakId, autoSpeakText }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
@@ -54,7 +59,13 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   const jawMeshRef = useRef<THREE.Mesh | null>(null)
   const leftUpperArmRef = useRef<THREE.Object3D | null>(null)
   const rightUpperArmRef = useRef<THREE.Object3D | null>(null)
+  const leftForearmRef = useRef<THREE.Object3D | null>(null)
+  const rightForearmRef = useRef<THREE.Object3D | null>(null)
+  const headRef = useRef<THREE.Object3D | null>(null)
   const spineRef = useRef<THREE.Object3D | null>(null)
+  // Resting arm rotations applied in the VRM onLoad (Task 5 down-pose); the
+  // idle animation drifts around these bases instead of resetting them.
+  const baseArmZRef = useRef<{ left: number; right: number }>({ left: -1.1, right: 1.1 })
   const lipSyncRef = useRef<LipSyncEngine | null>(null)
   const rafRef = useRef<number | null>(null)
   const blinkTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -65,6 +76,9 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   const primitiveHeadRef = useRef<THREE.Group | null>(null)
   const audioElementRef = useRef<HTMLAudioElement | null>(null)
   const vrmLoadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Last message id the auto-speak path has read, so StrictMode's double effect
+  // (or a re-render while loading) cannot fire the same clip twice.
+  const lastAutoSpokeRef = useRef<string | null>(null)
 
   const stopLipSync = useCallback(() => {
     lipSyncRef.current?.dispose()
@@ -139,7 +153,11 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
     vrmMeshRef.current = null
     leftUpperArmRef.current = null
     rightUpperArmRef.current = null
+    leftForearmRef.current = null
+    rightForearmRef.current = null
+    headRef.current = null
     spineRef.current = null
+    baseArmZRef.current = { left: -1.1, right: 1.1 }
     jawMeshRef.current = null
     primitiveHeadRef.current = null
 
@@ -196,16 +214,17 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       rendererRef.current = renderer
 
       const scene = new THREE.Scene()
-      scene.background = new THREE.Color(0x121212)
+      // Transparent canvas: the white translucent panel shows through (renderer alpha: true).
+      scene.background = null
       sceneRef.current = scene
 
       const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100)
-      camera.position.set(0, 1.4, 3.0)
-      camera.lookAt(0, 0.9, 0)
+      camera.position.set(0, 0.9, 1.8)
+      camera.lookAt(0, 0.15, 0)
       cameraRef.current = camera
 
       const controls = new OrbitControls(camera, renderer.domElement)
-      controls.target.set(0, 0.9, 0)
+      controls.target.set(0, 0.15, 0)
       controls.enableDamping = true
       controls.dampingFactor = 0.05
       controls.minDistance = 2.5
@@ -264,28 +283,73 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
                 skinned.position.set(0, 0, 0)
                 skinned.scale.setScalar(VRM_SCALE)
                 skinned.updateMatrixWorld()
-
-                // Resting pose: rotate upper arms down into a natural position.
-                const humanoid = vrm.humanoid
-                if (humanoid) {
-                  const leftArm = humanoid.getRawBoneNode('leftUpperArm')
-                  const rightArm = humanoid.getRawBoneNode('rightUpperArm')
-                  const spine = humanoid.getRawBoneNode('spine')
-                  if (leftArm) {
-                    leftUpperArmRef.current = leftArm
-                    leftArm.rotation.z = -1.1 // ~63 degrees
-                    leftArm.updateMatrixWorld()
-                  }
-                  if (rightArm) {
-                    rightUpperArmRef.current = rightArm
-                    rightArm.rotation.z = 1.1 // ~63 degrees
-                    rightArm.updateMatrixWorld()
-                  }
-                  if (spine) {
-                    spineRef.current = spine
-                  }
-                }
+              } else {
+                // No SkinnedMesh child found by the heuristic: scale the whole
+                // vrm.scene so the model is still sized for the camera distance.
+                vrm.scene.scale.setScalar(VRM_SCALE)
+                vrm.scene.updateMatrixWorld()
               }
+
+              // Resting pose: rotate the upper arms down out of the T-pose into
+              // a natural slight A-pose. Runs whenever a humanoid exists — NOT
+              // only inside the skinned-mesh branch (that left the model in a
+              // T-pose whenever the heuristic missed the mesh). Prefer the
+              // normalized bones of three-vrm 3.x; fall back to raw bones.
+              const humanoid = vrm.humanoid
+              if (humanoid) {
+                const hasNormalized = typeof humanoid.getNormalizedBoneNode === 'function'
+                const bone = (
+                  name:
+                    | 'leftUpperArm'
+                    | 'rightUpperArm'
+                    | 'leftLowerArm'
+                    | 'rightLowerArm'
+                    | 'head'
+                    | 'spine',
+                ) =>
+                  (hasNormalized ? humanoid.getNormalizedBoneNode(name) : null) ??
+                  humanoid.getRawBoneNode(name)
+                // Normalized space takes a large z rotation to bring the arms
+                // down (~77°); raw bones of a VRM 0.x model use ~83°.
+                const down = hasNormalized ? (Math.PI / 2) * 0.85 : 1.45
+                const leftArm = bone('leftUpperArm')
+                const rightArm = bone('rightUpperArm')
+                const head = bone('head')
+                const spine = bone('spine')
+                if (leftArm) {
+                  leftUpperArmRef.current = leftArm
+                  leftArm.rotation.z = -down
+                  leftArm.updateMatrixWorld()
+                }
+                if (rightArm) {
+                  rightUpperArmRef.current = rightArm
+                  rightArm.rotation.z = down
+                  rightArm.updateMatrixWorld()
+                }
+                const leftForearm = bone('leftLowerArm')
+                if (leftForearm) leftForearmRef.current = leftForearm
+                const rightForearm = bone('rightLowerArm')
+                if (rightForearm) rightForearmRef.current = rightForearm
+                if (head) {
+                  headRef.current = head
+                }
+                if (spine) {
+                  spineRef.current = spine
+                }
+                baseArmZRef.current = { left: -down, right: down }
+              }
+
+              // Chest-up framing: aim at head/chest and zoom so ~55% of the
+              // (scaled) model height fills the view. Box is measured after the
+              // VRM_SCALE was applied so the distance matches the visible size.
+              const box = new THREE.Box3().setFromObject(vrm.scene)
+              const framing = computeChestUpFraming(box.min, box.max, camera.fov)
+              controls.target.set(framing.target.x, framing.target.y, framing.target.z)
+              camera.position.set(framing.cameraPosition.x, framing.cameraPosition.y, framing.cameraPosition.z)
+              camera.lookAt(controls.target)
+              controls.minDistance = 0.6
+              controls.maxDistance = 3.0
+              controls.update()
 
               // Remove primitive head now that VRM is loaded.
               const primitive = primitiveHeadRef.current
@@ -407,6 +471,24 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
     }
   }, [isOpen, captionText, captionSpeaking, lang, speechStatus, ttsGender])
 
+  // Auto-speak: when the chat asks the avatar to read a specific message (the
+  // per-answer avatar button), start reading once the avatar model is loaded.
+  // The ref guard makes this fire exactly once per message id; the shared
+  // player's one-clip rule means a different message simply replaces the audio.
+  useEffect(() => {
+    if (!isOpen || !modelLoaded || !autoSpeakId || !autoSpeakText?.trim()) return
+    if (lastAutoSpokeRef.current === autoSpeakId) return
+    lastAutoSpokeRef.current = autoSpeakId
+    void speak({
+      id: autoSpeakId,
+      text: autoSpeakText,
+      language: lang,
+      gender: ttsGender,
+    }).catch((err) => {
+      console.error('Avatar auto-speak failed:', err)
+    })
+  }, [isOpen, modelLoaded, autoSpeakId, autoSpeakText, lang, ttsGender])
+
   // Main render loop: Three.js render + vrm.update + idle animation.
   useEffect(() => {
     if (!isOpen || !rendererRef.current || !sceneRef.current || !cameraRef.current) return
@@ -421,14 +503,6 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       const vrm = vrmRef.current
       if (vrm) {
         vrm.update(delta)
-
-        // Idle breathing: gentle vertical motion on the spine.
-        const spine = spineRef.current
-        if (spine) {
-          const breathe = Math.sin(now * 0.002) * 0.015
-          spine.position.y = breathe
-          spine.updateMatrixWorld()
-        }
 
         // Periodic blinking via VRM expression manager.
         if (blinkTimeoutRef.current === null && Math.random() < 0.002) {
@@ -448,6 +522,51 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
         }
       }
 
+      // Idle body language: head sway, spine breathing, arm drift around the
+      // resting pose. Null-safe, so it is a no-op until the VRM bones resolve.
+      applyIdlePose(
+        now,
+        {
+          head: headRef.current,
+          spine: spineRef.current,
+          leftArm: leftUpperArmRef.current,
+          rightArm: rightUpperArmRef.current,
+          leftForearm: leftForearmRef.current,
+          rightForearm: rightForearmRef.current,
+        },
+        baseArmZRef.current,
+      )
+      // Speaking gesture: alternating forearm lift while captions play.
+      // Composes with the nod below — it only moves arm/forearm bones.
+      if (captionSpeaking) {
+        applySpeakingGesture(
+          now,
+          {
+            leftArm: leftUpperArmRef.current,
+            rightArm: rightUpperArmRef.current,
+            leftForearm: leftForearmRef.current,
+            rightForearm: rightForearmRef.current,
+          },
+          baseArmZRef.current,
+        )
+      }
+      const head = headRef.current
+      if (head) head.updateMatrixWorld()
+      const spine = spineRef.current
+      if (spine) spine.updateMatrixWorld()
+
+      // While captions are being spoken, add a gentle nod on top of the idle
+      // sway (rotation.x is untouched by applyIdlePose, so they compose).
+      if (captionSpeaking && head) {
+        head.rotation.x = 0.06 + Math.sin(now * 0.002) * 0.02
+      }
+
+      // Primitive fallback (no VRM): a slight bob keeps it from being static.
+      const primitive = primitiveHeadRef.current
+      if (primitive) {
+        primitive.position.y = Math.sin(now * 0.002) * 0.02
+      }
+
       const controls = controlsRef.current
       if (controls) controls.update()
 
@@ -458,7 +577,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
     return () => {
       if (id !== null) cancelAnimationFrame(id)
     }
-  }, [isOpen])
+  }, [isOpen, captionSpeaking])
 
   // Handle window resize.
   useEffect(() => {
@@ -487,7 +606,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   }, [captionSpeaking, stopLipSync, resetVrmExpressions])
 
   const panelClass = `
-    fixed inset-0 z-50 flex flex-col bg-black/40 backdrop-blur-sm
+    fixed inset-0 z-50 flex items-center justify-center bg-white/40 backdrop-blur-sm
   `
 
   return (
@@ -504,17 +623,17 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       />
 
       <div
-        className="relative z-20 flex h-full w-full max-w-md lg:w-1/3 bg-surface-container-lowest shadow-2xl border-s border-outline-variant/30 flex-col"
+        className="relative z-20 flex h-full w-full max-w-md lg:h-[80vh] lg:rounded-2xl bg-white/85 shadow-2xl border border-slate-200 flex-col"
         role="region"
         aria-label="3D tutor avatar"
         aria-busy={isInitializing}
       >
-        <div className="flex items-center justify-between border-b border-outline-variant/30 bg-surface-container px-3 py-2">
-          <span className="text-body-sm font-semibold text-on-surface">Tutor Avatar</span>
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white/60 px-3 py-2">
+          <span className="text-body-sm font-semibold text-slate-900">Tutor Avatar</span>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface-variant"
+            className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-slate-100 text-slate-700"
             aria-label="Close avatar"
           >
             <svg
@@ -534,7 +653,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
 
         <div
           ref={viewportRef}
-          className="flex-1 flex items-center justify-center bg-surface-container-low relative overflow-hidden"
+          className="flex-1 flex items-center justify-center bg-transparent relative overflow-hidden"
           aria-label="avatar viewport"
         >
           {error ? (

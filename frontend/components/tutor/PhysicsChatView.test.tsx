@@ -48,6 +48,44 @@ vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
   }
 })
 
+// jsdom has no WebGL, so AvatarView's real THREE.WebGLRenderer would throw and the
+// avatar model would never finish loading (modelLoaded stays false). Stub the
+// renderer and the GLTFLoader so the panel can reach modelLoaded and the auto-speak
+// path is exercisable. `avatarEnv.vrm` is assigned after the imports below.
+const avatarEnv = vi.hoisted(() => ({
+  webglFail: false,
+  resolveVrm: true,
+  vrm: null as null | { scene: unknown; update: () => void },
+}))
+
+vi.mock('three', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('three')>()
+  class MockWebGLRenderer {
+    domElement = document.createElement('canvas')
+    dispose = vi.fn()
+    forceContextLoss = vi.fn()
+    constructor() {
+      if (avatarEnv.webglFail) throw new Error('WebGL not available in jsdom')
+    }
+    setSize() {}
+    setPixelRatio() {}
+    render() {}
+  }
+  return { ...actual, WebGLRenderer: MockWebGLRenderer }
+})
+
+vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
+  GLTFLoader: class {
+    register() {}
+    load(_url: string, onLoad?: (gltf: unknown) => void) {
+      if (avatarEnv.resolveVrm && avatarEnv.vrm) {
+        onLoad?.({ userData: { vrm: avatarEnv.vrm } })
+      }
+      // Otherwise never resolves: the model is still loading.
+    }
+  },
+}))
+
 // TutorFigure fetches the crop through the authenticated client, because the figure
 // route is owner-scoped and an `<img>` cannot send a bearer token. Only `apiFetch` is
 // stubbed; the rest of the client stays real.
@@ -60,6 +98,12 @@ import { askTutor, getTutorSession, listTutorSessions } from '@/lib/api/endpoint
 import { apiFetch } from '@/lib/api/client'
 import { speak } from '@/lib/voice/useSpeech'
 import type { PageCitation, RetrieverTier, TurnIntent } from '@/lib/api/types'
+import * as THREE from 'three'
+
+// A minimal fake VRM: a real THREE.Group as the scene (so scene.add/traverse work)
+// plus the update() the render loop calls. No SkinnedMesh child, so the humanoid
+// posing block is skipped.
+avatarEnv.vrm = { scene: new THREE.Group(), update: () => {} }
 
 /**
  * The real frame sequence: one `pages`, a `token` per chunk, one `done`.
@@ -490,6 +534,46 @@ describe('PhysicsChatView avatar', () => {
     act(() => speechStore.set({ id: null, status: 'idle' }))
     expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
     expect(document.activeElement).toBe(screen.getByPlaceholderText(PLACEHOLDER))
+  })
+
+  it('per-message avatar button opens the avatar window and reads the answer once the model is loaded', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    // The header toggle starts off; the per-message button is labelled distinctly
+    // (avatarRead, not avatar) so it is found next to the SpeakButton.
+    const toggle = screen.getByRole('button', { name: en.tutor.chat.avatar })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+    const avatarBtn = screen.getByRole('button', { name: en.tutor.chat.avatarRead })
+    fireEvent.click(avatarBtn)
+
+    // Clicking it opens the avatar window and presses the header toggle on.
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+
+    // Once the avatar model has loaded, the answer is read aloud. The user turn
+    // is index 0, so the assistant answer is assistant-1 (same mapping the caption
+    // derivation and auto-TTS use).
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'assistant-1',
+          text: 'A thermocouple works on Seebeck effect.',
+        }),
+      )
+    })
   })
 
   it('does NOT auto-trigger TTS when avatar toggle is off', async () => {
