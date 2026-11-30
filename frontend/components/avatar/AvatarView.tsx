@@ -25,6 +25,10 @@ type Props = {
   captionText: string
   /** Whether TTS is currently playing/paused. */
   captionSpeaking: boolean
+  /** Shared TTS player status ('idle' | 'loading' | 'playing' | 'paused' | 'blocked'). */
+  speechStatus?: string
+  /** TTS voice gender, forwarded to speak() so re-triggered clips match the toggle. */
+  ttsGender?: string
 }
 
 /**
@@ -39,8 +43,8 @@ type Props = {
  * Full WebGL disposal on unmount / close. Graceful error fallback if WebGL
  * or the model fails to load — TTS audio continues uninterrupted.
  */
-export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null)
+export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking, speechStatus, ttsGender }: Props) {
+  const viewportRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -154,6 +158,13 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
           }
         })
       }
+      // Release the WebGL context and detach the canvas: without this, every
+      // close/reopen leaks a context (browsers cap ~16) and stacks canvases.
+      renderer.dispose()
+      renderer.forceContextLoss()
+      if (renderer.domElement.parentNode) {
+        renderer.domElement.remove()
+      }
       rendererRef.current = null
     }
     sceneRef.current = null
@@ -165,8 +176,8 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   }, [stopLipSync])
 
   const initThree = useCallback(() => {
-    const container = containerRef.current
-    if (!container || !isOpen) return
+    const viewport = viewportRef.current
+    if (!viewport || !isOpen) return
 
     let active = true
 
@@ -174,14 +185,14 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       setIsInitializing(true)
       setError(null)
 
-      // Guard against zero-size container (not laid out yet) so the canvas is never 0x0.
-      const width = container.clientWidth || 400
-      const height = container.clientHeight || 300
+      // Guard against zero-size viewport (not laid out yet) so the canvas is never 0x0.
+      const width = viewport.clientWidth || 400
+      const height = viewport.clientHeight || 300
 
       const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
       renderer.setSize(width, height)
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-      container.appendChild(renderer.domElement)
+      viewport.appendChild(renderer.domElement)
       rendererRef.current = renderer
 
       const scene = new THREE.Scene()
@@ -341,8 +352,9 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   // Initialize Three.js when the panel opens; dispose when it closes/unmounts.
   useEffect(() => {
     if (!isOpen) return
-    initThree()
+    const cleanupInit = initThree()
     return () => {
+      cleanupInit?.()
       dispose()
     }
   }, [isOpen, initThree, dispose])
@@ -351,7 +363,9 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   // Reads getCurrentAudioElement() directly inside the effect so it always
   // connects to the latest Audio element created by speak().
   useEffect(() => {
-    if (!captionSpeaking) {
+    // A hidden panel must never attach a MediaElementSource to the shared
+    // TTS audio element — that would route its audio into this graph only.
+    if (!isOpen || !captionSpeaking) {
       stopLipSync()
       audioElementRef.current = null
       return
@@ -371,23 +385,27 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       jawMesh: jawMeshRef.current ?? null,
     })
     lipSyncRef.current.start()
-  }, [captionSpeaking, captionText, modelLoaded, stopLipSync])
+  }, [isOpen, captionSpeaking, captionText, modelLoaded, stopLipSync])
 
   // When the panel opens with caption text, trigger TTS playback (unlocks AudioContext
   // on first user gesture so browsers don't silently block audio).
   useEffect(() => {
     if (!isOpen || !captionText.trim() || !captionSpeaking) return
+    // A paused element is an intentional user pause — never restart under a
+    // different id, which would break the assistant-N caption mapping.
+    if (speechStatus === 'paused') return
     const el = getCurrentAudioElement()
-    if (!el || el.paused || el.ended) {
+    if (!el || el.ended) {
       void speak({
         id: 'avatar-panel',
         text: captionText,
         language: lang,
+        gender: ttsGender,
       }).catch((err) => {
         console.error('Avatar TTS playback failed:', err)
       })
     }
-  }, [isOpen, captionText, captionSpeaking, lang])
+  }, [isOpen, captionText, captionSpeaking, lang, speechStatus, ttsGender])
 
   // Main render loop: Three.js render + vrm.update + idle animation.
   useEffect(() => {
@@ -446,14 +464,14 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   useEffect(() => {
     if (!isOpen) return
     const onResize = () => {
-      const container = containerRef.current
+      const viewport = viewportRef.current
       const camera = cameraRef.current
       const renderer = rendererRef.current
       const controls = controlsRef.current
-      if (!container || !camera || !renderer) return
-      camera.aspect = container.clientWidth / container.clientHeight
+      if (!viewport || !camera || !renderer) return
+      camera.aspect = viewport.clientWidth / viewport.clientHeight
       camera.updateProjectionMatrix()
-      renderer.setSize(container.clientWidth, container.clientHeight)
+      renderer.setSize(viewport.clientWidth, viewport.clientHeight)
       controls?.update()
     }
     window.addEventListener('resize', onResize)
@@ -474,7 +492,6 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
 
   return (
     <div
-      ref={containerRef}
       className={panelClass}
       style={{ display: isOpen ? 'flex' : 'none' }}
     >
@@ -484,11 +501,10 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
         onClick={onClose}
         className="absolute inset-0 z-10"
         aria-label="Close avatar panel"
-        aria-hidden="true"
       />
 
       <div
-        className="z-20 flex h-full w-full max-w-md lg:w-1/3 bg-surface-container-lowest shadow-2xl border-s border-outline-variant/30 flex-col"
+        className="relative z-20 flex h-full w-full max-w-md lg:w-1/3 bg-surface-container-lowest shadow-2xl border-s border-outline-variant/30 flex-col"
         role="region"
         aria-label="3D tutor avatar"
         aria-busy={isInitializing}
@@ -516,7 +532,11 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
           </button>
         </div>
 
-        <div className="flex-1 flex items-center justify-center bg-surface-container-low relative overflow-hidden">
+        <div
+          ref={viewportRef}
+          className="flex-1 flex items-center justify-center bg-surface-container-low relative overflow-hidden"
+          aria-label="avatar viewport"
+        >
           {error ? (
             <AvatarErrorFallback message={error} />
           ) : (

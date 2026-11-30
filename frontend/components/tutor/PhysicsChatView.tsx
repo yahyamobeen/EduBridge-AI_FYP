@@ -15,7 +15,7 @@ import {
 import { SpeakButton } from '@/components/voice/SpeakButton'
 import { askTutor, getTutorSession, listTutorSessions, transcribeAudio } from '@/lib/api/endpoints'
 import { ApiError } from '@/lib/api/errors'
-import { stopSpeech, speak, useSpeech } from '@/lib/voice/useSpeech'
+import { stopSpeech, speak, useSpeech, type SpeechStatus } from '@/lib/voice/useSpeech'
 import { PHYSICS_BOOK, type OpenBook, SubjectIcon, subjectLabel } from './subjects'
 import { TutorFigure } from './TutorFigure'
 import { TutorMarkdown } from './TutorMarkdown'
@@ -111,6 +111,15 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   // can read it synchronously (setMessages callbacks run during render, too
   // late to capture the final text).
   const streamingTextRef = useRef('')
+  // Index of the assistant message currently streaming, set when the `pages`
+  // frame appends it. A ref because the `done` handler must read it
+  // synchronously - an index assigned inside a setMessages updater would only
+  // be set at render time, too late for the auto-TTS speak call.
+  const streamingAssistantIdxRef = useRef(-1)
+  // The chat input, so focus can return to it when the avatar panel closes.
+  const inputRef = useRef<HTMLInputElement>(null)
+  // Previous TTS status, to detect the "spoken answer finished" transition.
+  const prevSpeechStatusRef = useRef<SpeechStatus | null>(null)
 
   // Shared TTS player state, used to drive closed captions in sync with the
   // currently speaking assistant message. `speech.id` matches
@@ -121,6 +130,19 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
     ? messages[speakingMsgIdx]?.content ?? ''
     : ''
   const captionSpeaking = speech.status === 'playing' || speech.status === 'paused'
+
+  // When the avatar panel is open and the spoken answer finishes (TTS back to
+  // idle after having been active), close the panel and hand focus back to the
+  // chat input — "go back to the chat bot prompt area". A panel that opens
+  // while speech is already idle sees no transition and stays open.
+  useEffect(() => {
+    const prev = prevSpeechStatusRef.current
+    prevSpeechStatusRef.current = speech.status
+    if (avatarViewOpen && prev !== null && prev !== 'idle' && speech.status === 'idle') {
+      setAvatarViewOpen(false)
+      inputRef.current?.focus()
+    }
+  }, [speech.status, avatarViewOpen])
   /**
    * The server-assigned session. Held in a ref rather than state because it is
    * read inside the streaming loop and never rendered - as state, the loop
@@ -197,6 +219,9 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           const frame = data as TutorPagesEvent
           started = true
           streamingTextRef.current = ''
+          // The assistant bubble is appended after `updatedMessages`, so it
+          // lands at this index.
+          streamingAssistantIdxRef.current = updatedMessages.length
           setLoading(false)
           setMessages([
             ...updatedMessages,
@@ -245,12 +270,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         } else if (event === 'done') {
           const frame = data as TutorDoneEvent
           sessionIdRef.current = frame.session_id
-          let assistantIdx = -1
           setMessages((current) => {
             const next = [...current]
             const last = next[next.length - 1]
             if (last && last.role === 'assistant') {
-              assistantIdx = next.length - 1
               next[next.length - 1] = {
                 ...last,
                 streaming: false,
@@ -261,9 +284,17 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
           })
 
           // Auto-trigger TTS when avatar toggle is on and response completed successfully.
-          // streamingTextRef.current holds the final text (set during token events),
-          // since setMessages callbacks run during render — too late to read here.
-          if (avatarToggleOpen && !frame.error && streamingTextRef.current.trim()) {
+          // streamingTextRef.current holds the final text and
+          // streamingAssistantIdxRef.current the assistant message's index (both set
+          // synchronously during the stream), since setMessages callbacks run
+          // during render — too late to read here.
+          const assistantIdx = streamingAssistantIdxRef.current
+          if (
+            avatarToggleOpen &&
+            !frame.error &&
+            streamingTextRef.current.trim() &&
+            assistantIdx >= 0
+          ) {
             void speak({
               id: `assistant-${assistantIdx}`,
               text: streamingTextRef.current,
@@ -933,6 +964,7 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         )}
         <form onSubmit={onSubmit} className="flex items-center gap-2">
           <input
+            ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1052,6 +1084,8 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         lang={lang}
         captionText={captionText}
         captionSpeaking={captionSpeaking}
+        speechStatus={speech.status}
+        ttsGender={ttsGender}
       />
     )}
     </>

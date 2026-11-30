@@ -21,7 +21,7 @@ type Props = {
 
 /**
  * A speaker control for one message. Idle → speak, loading → cancel, playing →
- * pause, paused → resume; a separate stop button ends playback. Every instance
+ * pause, paused or blocked → resume; a separate stop button ends playback. Every instance
  * shares one audio element, so pressing any of them stops the last clip.
  */
 export function SpeakButton({ id, text, language, gender, labels, className = '' }: Props) {
@@ -49,7 +49,7 @@ export function SpeakButton({ id, text, language, gender, labels, className = ''
       ? labels.stop
       : status === 'playing'
         ? labels.pause
-        : status === 'paused'
+        : status === 'paused' || status === 'blocked'
           ? labels.resume
           : labels.speak
 
@@ -70,7 +70,7 @@ export function SpeakButton({ id, text, language, gender, labels, className = ''
           />
         ) : status === 'playing' ? (
           <PauseIcon className="h-5 w-5" />
-        ) : status === 'paused' ? (
+        ) : status === 'paused' || status === 'blocked' ? (
           <PlayIcon className="h-5 w-5" />
         ) : (
           <VolumeIcon className="h-5 w-5" />

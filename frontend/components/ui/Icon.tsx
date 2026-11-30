@@ -354,3 +354,15 @@ export function StopIcon({ className }: IconProps) {
     </Svg>
   )
 }
+
+/** A stylized 3D head / avatar silhouette for the tutor avatar toggle. */
+export function AvatarIcon({ className }: IconProps) {
+  return (
+    <Svg className={className} viewBox="0 0 20 20">
+      <circle cx="10" cy="6" r="5" />
+      <path d="M5 11c0 3 5 5 5 5s5-2 5-5z" />
+      <path d="M7 11c0-1 1-2 2-2s2 1 2 2" />
+      <path d="M11 11c0-1-1-2-2-2s-2 1-2 2" />
+    </Svg>
+  )
+}

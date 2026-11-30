@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import en from '@/messages/en.json'
@@ -15,11 +15,36 @@ vi.mock('@/lib/api/endpoints', () => ({
   tutorPagePath: (bookId: string, page: number) => `/tutor/books/${bookId}/pages/${page}`,
 }))
 
+// Controllable stand-in for the shared TTS player state. In production
+// `useSpeech` is a useSyncExternalStore over module-level state; here it is
+// backed by this store so a test can drive status transitions (playing ->
+// idle) and let the real subscription re-render the component.
+const speechStore = vi.hoisted(() => {
+  type Status = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked'
+  let state: { id: string | null; status: Status } = { id: null, status: 'idle' }
+  const listeners = new Set<() => void>()
+  return {
+    get: () => state,
+    set(next: { id: string | null; status: Status }) {
+      state = next
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+})
+
 vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/voice/useSpeech')>()
+  const { useSyncExternalStore } = await import('react')
   return {
     ...actual,
     speak: vi.fn().mockResolvedValue(undefined),
+    useSpeech: () => useSyncExternalStore(speechStore.subscribe, speechStore.get, speechStore.get),
   }
 })
 
@@ -418,6 +443,53 @@ describe('PhysicsChatView avatar', () => {
     await waitFor(() => {
       expect(speak).toHaveBeenCalled()
     })
+
+    // The streamed turn adds the user message at index 0 and the assistant
+    // message at index 1, so the clip id must be assistant-1 - the caption
+    // derivation (speech.id -> message index) depends on it.
+    expect(speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'assistant-1',
+        text: 'A thermocouple works on Seebeck effect.',
+      }),
+    )
+  })
+
+  it('closes the avatar panel and returns focus to the chat input when TTS finishes', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    speechStore.set({ id: null, status: 'idle' })
+    renderChat()
+
+    // Turn the avatar toggle on and send a query — the avatar panel opens.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+    // The completed answer is auto-spoken.
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'assistant-1',
+          text: 'A thermocouple works on Seebeck effect.',
+        }),
+      )
+    })
+
+    // TTS is playing the answer — the panel stays open.
+    act(() => speechStore.set({ id: 'assistant-1', status: 'playing' }))
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+
+    // TTS goes back to idle — the panel closes and focus returns to the input.
+    act(() => speechStore.set({ id: null, status: 'idle' }))
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(PLACEHOLDER))
   })
 
   it('does NOT auto-trigger TTS when avatar toggle is off', async () => {

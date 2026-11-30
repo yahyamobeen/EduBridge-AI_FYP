@@ -12,7 +12,7 @@ import { speakText } from '@/lib/api/endpoints'
  * message that re-renders (or a list that virtualises) cannot leave a second
  * `Audio` playing behind it.
  */
-export type SpeechStatus = 'idle' | 'loading' | 'playing' | 'paused'
+export type SpeechStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked'
 
 export type SpeechState = {
   /** The control that owns the current clip, or null when nothing is active. */
@@ -26,6 +26,12 @@ let state: SpeechState = IDLE
 let audio: HTMLAudioElement | null = null
 let objectUrl: string | null = null
 let abort: AbortController | null = null
+
+/** Returns the currently playing audio element, or null when none is active.
+ *  Used by the 3D avatar lip-sync engine to connect an AnalyserNode. */
+export function getCurrentAudioElement(): HTMLAudioElement | null {
+  return audio
+}
 /**
  * Monotonic token. A request that finishes after being superseded (a newer
  * speaker was pressed, or the clip was stopped) compares its captured value
@@ -76,10 +82,40 @@ export function pauseSpeech() {
 }
 
 export function resumeSpeech() {
-  if (audio && state.status === 'paused') {
+  if (!audio) return
+  if (state.status === 'paused') {
     void audio.play()
     setState({ ...state, status: 'playing' })
+  } else if (state.status === 'blocked') {
+    // The clip is already synthesized; only playback was refused. Retry it and
+    // fall back to 'blocked' if the browser refuses again.
+    const mine = token
+    setState({ ...state, status: 'playing' })
+    void audio.play().catch(() => {
+      if (mine === token) setState({ ...state, status: 'blocked' })
+    })
   }
+}
+
+/** POST /voice/speak rejects text longer than this (backend max_length). */
+const MAX_SPEAK_TEXT = 1500
+
+/** Sentence-ending punctuation: Latin, Urdu/Arabic and Devanagari. */
+const SENTENCE_ENDINGS = ['.', '!', '?', '؟', '۔', '।']
+
+/**
+ * Fit `text` within the backend's 1500-char limit: cut at the last
+ * sentence-ending punctuation inside the first 1500 chars, else hard-cut.
+ */
+function truncateForSpeech(text: string): string {
+  if (text.length <= MAX_SPEAK_TEXT) return text
+  const head = text.slice(0, MAX_SPEAK_TEXT)
+  let cut = -1
+  for (const ending of SENTENCE_ENDINGS) {
+    const at = head.lastIndexOf(ending)
+    if (at > cut) cut = at
+  }
+  return cut >= 0 ? head.slice(0, cut + 1) : head
 }
 
 /**
@@ -94,7 +130,7 @@ export async function speak(opts: {
   language?: string
   gender?: string
 }): Promise<void> {
-  const text = opts.text.trim()
+  const text = truncateForSpeech(opts.text.trim())
   if (!text) return
 
   // One audio at a time: stop the previous clip and abort its request.
@@ -110,6 +146,7 @@ export async function speak(opts: {
 
     objectUrl = URL.createObjectURL(blob)
     const element = new Audio(objectUrl)
+    element.crossOrigin = 'anonymous'
     audio = element
     element.onended = () => {
       if (mine === token) stopSpeech()
@@ -118,7 +155,16 @@ export async function speak(opts: {
       if (mine === token) stopSpeech()
     }
 
-    await element.play()
+    try {
+      await element.play()
+    } catch {
+      if (mine !== token) return
+      // Playback was refused (e.g. NotAllowedError once transient user
+      // activation expired during a long stream). Keep the clip so the user
+      // can resume it with a fresh gesture; surface it as 'blocked'.
+      setState({ id: opts.id, status: 'blocked' })
+      return
+    }
     if (mine !== token) {
       // A stop arrived while the browser was starting playback.
       releaseAudio()

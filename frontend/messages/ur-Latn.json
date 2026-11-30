@@ -1010,7 +1010,8 @@
       "speak": "Bol kar sunayein",
       "stop": "Rokein",
       "pause": "Waqfa",
-      "resume": "Jari rakhein"
+      "resume": "Jari rakhein",
+      "avatar": "Avatar"
     }
   },
   "errorPage": {

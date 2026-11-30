@@ -1010,7 +1010,8 @@
       "speak": "Speak",
       "stop": "Stop",
       "pause": "Pause",
-      "resume": "Resume"
+      "resume": "Resume",
+      "avatar": "Avatar"
     }
   },
   "errorPage": {
