@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@hookform/resolvers": "^5.7.1",
+    "@pixiv/three-vrm": "^3.6.0",
     "katex": "^0.19.0",
     "next": "^16.2.12",
     "next-intl": "^4.13.4",
@@ -27,6 +28,8 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
+    "three": "^0.187.0",
+    "wawa-lipsync": "^0.0.2",
     "zod": "^4.4.3"
   },
   "//overrides": "Next 16.2.12 pins postcss to exactly 8.4.31 and sharp to ^0.34.5, both of which carry high-severity advisories. npm audit fix --force 'resolves' this by installing next@9, which is not a fix. These overrides lift both to patched lines instead. Remove them once Next ships a release that pins patched versions.",
@@ -42,6 +45,7 @@
     "@types/node": "^26.1.2",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.0.5",
     "autoprefixer": "^10.5.4",
     "eslint": "^9.39.5",

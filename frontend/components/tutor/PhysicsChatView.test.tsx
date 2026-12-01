@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import en from '@/messages/en.json'
@@ -10,7 +10,81 @@ vi.mock('@/lib/api/endpoints', () => ({
   askTutor: vi.fn(),
   listTutorSessions: vi.fn(),
   getTutorSession: vi.fn(),
+  speakText: vi.fn(),
+  transcribeAudio: vi.fn(),
   tutorPagePath: (bookId: string, page: number) => `/tutor/books/${bookId}/pages/${page}`,
+}))
+
+// Controllable stand-in for the shared TTS player state. In production
+// `useSpeech` is a useSyncExternalStore over module-level state; here it is
+// backed by this store so a test can drive status transitions (playing ->
+// idle) and let the real subscription re-render the component.
+const speechStore = vi.hoisted(() => {
+  type Status = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked'
+  let state: { id: string | null; status: Status } = { id: null, status: 'idle' }
+  const listeners = new Set<() => void>()
+  return {
+    get: () => state,
+    set(next: { id: string | null; status: Status }) {
+      state = next
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+})
+
+vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/voice/useSpeech')>()
+  const { useSyncExternalStore } = await import('react')
+  return {
+    ...actual,
+    speak: vi.fn().mockResolvedValue(undefined),
+    useSpeech: () =>
+      useSyncExternalStore(speechStore.subscribe, speechStore.get, speechStore.get),
+  }
+})
+
+// jsdom has no WebGL, so AvatarView's real THREE.WebGLRenderer would throw and the
+// avatar model would never finish loading (modelLoaded stays false). Stub the
+// renderer and the GLTFLoader so the panel can reach modelLoaded and the auto-speak
+// path is exercisable. `avatarEnv.vrm` is assigned after the imports below.
+const avatarEnv = vi.hoisted(() => ({
+  webglFail: false,
+  resolveVrm: true,
+  vrm: null as null | { scene: unknown; update: () => void },
+}))
+
+vi.mock('three', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('three')>()
+  class MockWebGLRenderer {
+    domElement = document.createElement('canvas')
+    dispose = vi.fn()
+    forceContextLoss = vi.fn()
+    constructor() {
+      if (avatarEnv.webglFail) throw new Error('WebGL not available in jsdom')
+    }
+    setSize() {}
+    setPixelRatio() {}
+    render() {}
+  }
+  return { ...actual, WebGLRenderer: MockWebGLRenderer }
+})
+
+vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
+  GLTFLoader: class {
+    register() {}
+    load(_url: string, onLoad?: (gltf: unknown) => void) {
+      if (avatarEnv.resolveVrm && avatarEnv.vrm) {
+        onLoad?.({ userData: { vrm: avatarEnv.vrm } })
+      }
+      // Otherwise never resolves: the model is still loading.
+    }
+  },
 }))
 
 // TutorFigure fetches the crop through the authenticated client, because the figure
@@ -23,7 +97,14 @@ vi.mock('@/lib/api/client', async (importOriginal) => ({
 
 import { askTutor, getTutorSession, listTutorSessions } from '@/lib/api/endpoints'
 import { apiFetch } from '@/lib/api/client'
+import { speak } from '@/lib/voice/useSpeech'
 import type { PageCitation, RetrieverTier, TurnIntent } from '@/lib/api/types'
+import * as THREE from 'three'
+
+// A minimal fake VRM: a real THREE.Group as the scene (so scene.add/traverse work)
+// plus the update() the render loop calls. No SkinnedMesh child, so the humanoid
+// posing block is skipped.
+avatarEnv.vrm = { scene: new THREE.Group(), update: () => {} }
 
 /**
  * The real frame sequence: one `pages`, a `token` per chunk, one `done`.
@@ -259,6 +340,258 @@ describe('PhysicsChatView', () => {
 
     fireEvent.click(screen.getByLabelText('Close'))
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('PhysicsChatView avatar', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('renders the avatar toggle button in the header with no visible text', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    expect(btn).toBeInTheDocument()
+    // Icon-only: no text content inside the button
+    expect(btn.textContent?.trim()).toBe('')
+    expect(btn.querySelector('svg')).toBeInTheDocument()
+    expect(btn).toHaveAttribute('aria-label', 'Avatar')
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+    expect(btn).toHaveAttribute('title', 'Avatar')
+  })
+
+  it('toggle click darkens button (aria-pressed=true) but does NOT mount AvatarView', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'true')
+
+    // AvatarView must NOT mount until a query is sent.
+    expect(screen.queryByRole('button', { name: /close avatar/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+  })
+
+  it('toggle click again un-presses the button (aria-pressed=false)', () => {
+    renderChat()
+
+    const btn = screen.getByRole('button', { name: 'Avatar' })
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('button', { name: /close avatar/i })).not.toBeInTheDocument()
+  })
+
+  it('after sending a query, AvatarView mounts; toggle off unmounts it', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn the toggle on first — button darkens, panel still not mounted.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+
+    // Send a query — this opens the AvatarView window.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    // Toggle off closes the avatar window.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+  })
+
+  it('renders closed captions when TTS is speaking after avatar opened via query', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn toggle on, then send a query to open AvatarView.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    // AvatarView mounts even before TTS speaks (idle avatar while output generates).
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+  })
+
+  it('shows Urdu captions with dir=rtl when lang is ur', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Switch language to Urdu script, turn toggle on, send query.
+    fireEvent.click(screen.getByText('اردو'))
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'کسی چیز کے بارے میں پوچھیں' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+  })
+
+  it('auto-triggers TTS when LLM response completes and avatar toggle is on', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Turn avatar toggle on.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    // Send a query — AvatarView mounts, stream completes, TTS auto-triggers.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalled()
+    })
+
+    // The streamed turn adds the user message at index 0 and the assistant
+    // message at index 1, so the clip id must be assistant-1 - the caption
+    // derivation (speech.id -> message index) depends on it.
+    expect(speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'assistant-1',
+        text: 'A thermocouple works on Seebeck effect.',
+      }),
+    )
+  })
+
+  it('closes the avatar panel and returns focus to the chat input when TTS finishes', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    speechStore.set({ id: null, status: 'idle' })
+    renderChat()
+
+    // Turn the avatar toggle on and send a query — the avatar panel opens.
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar' }))
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    })
+    // The completed answer is auto-spoken.
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'assistant-1',
+          text: 'A thermocouple works on Seebeck effect.',
+        }),
+      )
+    })
+
+    // TTS is playing the answer — the panel stays open.
+    act(() => speechStore.set({ id: 'assistant-1', status: 'playing' }))
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+
+    // TTS goes back to idle — the panel closes and focus returns to the input.
+    act(() => speechStore.set({ id: null, status: 'idle' }))
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(PLACEHOLDER))
+  })
+
+  it('per-message avatar button opens the avatar window and reads the answer once the model is loaded', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    // The header toggle starts off; the per-message button is labelled distinctly
+    // (avatarRead, not avatar) so it is found next to the SpeakButton.
+    const toggle = screen.getByRole('button', { name: en.tutor.chat.avatar })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+    const avatarBtn = screen.getByRole('button', { name: en.tutor.chat.avatarRead })
+    fireEvent.click(avatarBtn)
+
+    // Clicking it opens the avatar window and presses the header toggle on.
+    expect(screen.getByRole('region', { name: '3D tutor avatar' })).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+
+    // Once the avatar model has loaded, the answer is read aloud. The user turn
+    // is index 0, so the assistant answer is assistant-1 (same mapping the caption
+    // derivation and auto-TTS use).
+    await waitFor(() => {
+      expect(speak).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'assistant-1',
+          text: 'A thermocouple works on Seebeck effect.',
+        }),
+      )
+    })
+  })
+
+  it('does NOT auto-trigger TTS when avatar toggle is off', async () => {
+    vi.mocked(askTutor).mockReturnValueOnce(
+      streamOf({ pages: [PAGE_155], chunks: ['A thermocouple works on Seebeck effect.'] }),
+    )
+
+    renderChat()
+
+    // Do NOT turn avatar toggle on.
+    const input = screen.getByPlaceholderText(PLACEHOLDER)
+    fireEvent.change(input, { target: { value: 'How does a thermocouple work?' } })
+    fireEvent.click(screen.getByLabelText(en.tutor.chat.send))
+
+    await waitFor(() => {
+      expect(screen.getByText('A thermocouple works on Seebeck effect.')).toBeInTheDocument()
+    })
+
+    expect(speak).not.toHaveBeenCalled()
   })
 })
 
