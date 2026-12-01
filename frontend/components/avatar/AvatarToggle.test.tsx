@@ -30,7 +30,7 @@ describe('AvatarToggle', () => {
   it('toggles aria-pressed when parent re-renders with isOpen=true', () => {
     const onToggle = vi.fn()
     const { rerender } = render(
-      <AvatarToggle label="Avatar" isOpen={false} onToggle={onToggle} />
+      <AvatarToggle label="Avatar" isOpen={false} onToggle={onToggle} />,
     )
 
     const btn = screen.getByRole('button', { name: 'Avatar' })
@@ -42,7 +42,7 @@ describe('AvatarToggle', () => {
     rerender(<AvatarToggle label="Avatar" isOpen={true} onToggle={onToggle} />)
     expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
       'aria-pressed',
-      'true'
+      'true',
     )
 
     // Click again; parent re-renders with isOpen=false
@@ -51,7 +51,7 @@ describe('AvatarToggle', () => {
     rerender(<AvatarToggle label="Avatar" isOpen={false} onToggle={onToggle} />)
     expect(screen.getByRole('button', { name: 'Avatar' })).toHaveAttribute(
       'aria-pressed',
-      'false'
+      'false',
     )
   })
 

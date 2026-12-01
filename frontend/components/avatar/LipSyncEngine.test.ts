@@ -138,15 +138,17 @@ describe('LipSyncEngine', () => {
     const el = makeAudioElement()
     const engine = new LipSyncEngine({ audioElement: el })
     engine.start()
-  engine.dispose()
-  expect(engine.isActive()).toBe(false)
-  expect(mockClose).toHaveBeenCalled()
-})
+    engine.dispose()
+    expect(engine.isActive()).toBe(false)
+    expect(mockClose).toHaveBeenCalled()
+  })
 
   it('computes viseme weights from amplitude', () => {
     const el = makeAudioElement()
     const engine = new LipSyncEngine({ audioElement: el })
-    const weights = (engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }).computeVisemeWeights(0.5)
+    const weights = (
+      engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }
+    ).computeVisemeWeights(0.5)
     expect(weights).toHaveProperty('aa')
     expect(weights).toHaveProperty('ee')
     expect(weights).toHaveProperty('ih')
@@ -159,9 +161,13 @@ describe('LipSyncEngine', () => {
   it('clamps viseme weights to [0, 1]', () => {
     const el = makeAudioElement()
     const engine = new LipSyncEngine({ audioElement: el })
-    const weights = (engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }).computeVisemeWeights(10)
+    const weights = (
+      engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }
+    ).computeVisemeWeights(10)
     expect(weights.aa).toBeLessThanOrEqual(1)
-    const weights2 = (engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }).computeVisemeWeights(-1)
+    const weights2 = (
+      engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }
+    ).computeVisemeWeights(-1)
     expect(weights2.aa).toBeGreaterThanOrEqual(0)
   })
 
@@ -173,7 +179,9 @@ describe('LipSyncEngine', () => {
     jaw.scale.y = 1
 
     const engine = new LipSyncEngine({ audioElement: el, jawMesh: jaw })
-    ;(engine as unknown as { computeVisemeWeights: (r: number) => void }).computeVisemeWeights(0.5)
+    ;(engine as unknown as { computeVisemeWeights: (r: number) => void }).computeVisemeWeights(
+      0.5,
+    )
     expect(jaw.scale.y).toBeGreaterThan(1)
 
     engine.dispose()
@@ -187,7 +195,9 @@ describe('LipSyncEngine', () => {
     } as unknown as { expressionManager: { setValue: (name: string, value: number) => void } }
 
     const engine = new LipSyncEngine({ audioElement: el, vrm: vrm as unknown as ImportedVRM })
-    ;(engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }).computeVisemeWeights(0.5)
+    ;(
+      engine as unknown as { computeVisemeWeights: (r: number) => Record<string, number> }
+    ).computeVisemeWeights(0.5)
     expect(setValue).toHaveBeenCalledWith('aa', expect.any(Number))
 
     engine.dispose()

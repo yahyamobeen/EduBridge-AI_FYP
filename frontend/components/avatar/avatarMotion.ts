@@ -11,7 +11,11 @@ export type ChestUpFraming = {
  * cropped by the vertical FOV. The frame covers 75% of the model height.
  * Pure so it is unit-testable in jsdom (no WebGL there).
  */
-export function computeChestUpFraming(boxMin: Vec3Like, boxMax: Vec3Like, fovDeg: number): ChestUpFraming {
+export function computeChestUpFraming(
+  boxMin: Vec3Like,
+  boxMax: Vec3Like,
+  fovDeg: number,
+): ChestUpFraming {
   const height = boxMax.y - boxMin.y
   if (!Number.isFinite(height) || height <= 0) {
     return {
@@ -36,10 +40,13 @@ export function computeChestUpFraming(boxMin: Vec3Like, boxMax: Vec3Like, fovDeg
   }
 }
 
-export type IdleBone = {
-  rotation: { x: number; y: number; z: number }
-  position: { x: number; y: number; z: number }
-} | null | undefined
+export type IdleBone =
+  | {
+      rotation: { x: number; y: number; z: number }
+      position: { x: number; y: number; z: number }
+    }
+  | null
+  | undefined
 
 export type IdleBones = {
   head?: IdleBone
@@ -106,7 +113,11 @@ const GESTURE_LIFT = -0.35
  * forearm bones — never the head, spine or any facial expression, so it
  * composes with lip-sync. Pure and null-safe like `applyIdlePose`.
  */
-export function applySpeakingGesture(nowMs: number, bones: IdleBones, baseArmZ?: BaseArmZ): void {
+export function applySpeakingGesture(
+  nowMs: number,
+  bones: IdleBones,
+  baseArmZ?: BaseArmZ,
+): void {
   const baseLeft = baseArmZ?.left ?? 0
   const baseRight = baseArmZ?.right ?? 0
   const leftArm = bones.leftArm

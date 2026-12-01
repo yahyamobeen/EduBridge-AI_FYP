@@ -22,8 +22,8 @@ describe('computeChestUpFraming', () => {
     const f = computeChestUpFraming(boxMin, boxMax, fovDeg)
     const height = boxMax.y - boxMin.y
     const distance = f.cameraPosition.z - f.target.z
-    const frameTop = f.target.y + distance * Math.tan(((fovDeg * Math.PI) / 180) / 2)
-    const frameBottom = f.target.y - distance * Math.tan(((fovDeg * Math.PI) / 180) / 2)
+    const frameTop = f.target.y + distance * Math.tan((fovDeg * Math.PI) / 180 / 2)
+    const frameBottom = f.target.y - distance * Math.tan((fovDeg * Math.PI) / 180 / 2)
     // Hair (box top) plus at least 5% of height headroom must be inside the frame.
     expect(frameTop).toBeGreaterThanOrEqual(boxMax.y + 0.05 * height - 1e-9)
     // Still chest-up: the frame bottom must not reach below the waist (35% up from the feet).
@@ -71,8 +71,18 @@ describe('applyIdlePose', () => {
   })
 
   it('moves head (sway), spine (breathing) and arms between two times', () => {
-    const bonesA = { head: makeBone(), spine: makeBone(), leftArm: makeBone(), rightArm: makeBone() }
-    const bonesB = { head: makeBone(), spine: makeBone(), leftArm: makeBone(), rightArm: makeBone() }
+    const bonesA = {
+      head: makeBone(),
+      spine: makeBone(),
+      leftArm: makeBone(),
+      rightArm: makeBone(),
+    }
+    const bonesB = {
+      head: makeBone(),
+      spine: makeBone(),
+      leftArm: makeBone(),
+      rightArm: makeBone(),
+    }
     const base = { left: -1.1, right: 1.1 }
 
     applyIdlePose(0, bonesA, base)

@@ -731,7 +731,12 @@ export type TranscribeResponse = {
   duration_seconds: number
 }
 
-export function transcribeAudio(file: Blob, languageHint?: string, targetScript?: string, signal?: AbortSignal): Promise<TranscribeResponse> {
+export function transcribeAudio(
+  file: Blob,
+  languageHint?: string,
+  targetScript?: string,
+  signal?: AbortSignal,
+): Promise<TranscribeResponse> {
   const form = new FormData()
   form.append('file', file, 'recording.webm')
   if (languageHint) form.append('language_hint', languageHint)
@@ -743,7 +748,12 @@ export function transcribeAudio(file: Blob, languageHint?: string, targetScript?
   })
 }
 
-export function speakText(text: string, language?: string, gender?: string, signal?: AbortSignal): Promise<Blob> {
+export function speakText(
+  text: string,
+  language?: string,
+  gender?: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
   return apiFetch<Blob>('/voice/speak', {
     method: 'POST',
     body: { text, language, gender_preference: gender },

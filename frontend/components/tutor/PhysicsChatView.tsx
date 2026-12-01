@@ -14,7 +14,12 @@ import {
   SparkIcon,
 } from '@/components/ui/Icon'
 import { SpeakButton } from '@/components/voice/SpeakButton'
-import { askTutor, getTutorSession, listTutorSessions, transcribeAudio } from '@/lib/api/endpoints'
+import {
+  askTutor,
+  getTutorSession,
+  listTutorSessions,
+  transcribeAudio,
+} from '@/lib/api/endpoints'
 import { ApiError } from '@/lib/api/errors'
 import { stopSpeech, speak, useSpeech, type SpeechStatus } from '@/lib/voice/useSpeech'
 import { PHYSICS_BOOK, type OpenBook, SubjectIcon, subjectLabel } from './subjects'
@@ -67,6 +72,37 @@ function isDegraded(msg: MessageWithCitations): boolean {
   return msg.retriever === 'heuristic' && msg.intent !== 'reference'
 }
 
+/** Minimal structural types for the Web Speech API (absent from TS's DOM lib). */
+type SpeechRecognitionAlternative = { transcript: string }
+type SpeechRecognitionResult = {
+  isFinal: boolean
+  0: SpeechRecognitionAlternative
+}
+type SpeechRecognitionEventLike = {
+  resultIndex: number
+  results: ArrayLike<SpeechRecognitionResult>
+}
+type SpeechRecognitionLike = {
+  continuous: boolean
+  interimResults: boolean
+  lang: string
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null
+  onerror: ((event: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor
+    webkitSpeechRecognition?: SpeechRecognitionCtor
+  }
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null
+}
+
 /**
  * The tutor chat for one book. Named for the pilot it began as; it serves every book now,
  * and everything book-specific - title, welcome, placeholder, page scans, history -
@@ -82,7 +118,9 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   // Voice input states: idle | recording | processing | error
-  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'processing' | 'error'>('idle')
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'processing' | 'error'>(
+    'idle',
+  )
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [ttsGender, setTtsGender] = useState<'female' | 'male'>('female')
   const [audioLevel, setAudioLevel] = useState(0)
@@ -103,7 +141,7 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   // Web Speech API refs
   const baseTextRef = useRef('')
   const finalTranscriptRef = useRef('')
-  const recognitionRef2 = useRef<any>(null)
+  const recognitionRef2 = useRef<SpeechRecognitionLike | null>(null)
   // Web Audio API refs for waveform
   const audioContextRef = useRef<AudioContext | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
@@ -132,9 +170,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
   // `assistant-${index}` of the message being spoken.
   const speech = useSpeech()
   const speakingMsgIdx = speech.id ? Number(speech.id.replace('assistant-', '')) : -1
-  const captionText = speakingMsgIdx >= 0 && speakingMsgIdx < messages.length
-    ? messages[speakingMsgIdx]?.content ?? ''
-    : ''
+  const captionText =
+    speakingMsgIdx >= 0 && speakingMsgIdx < messages.length
+      ? (messages[speakingMsgIdx]?.content ?? '')
+      : ''
   const captionSpeaking = speech.status === 'playing' || speech.status === 'paused'
 
   // When the avatar panel is open and the spoken answer finishes (TTS back to
@@ -177,9 +216,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         recognitionRef2.current.stop()
         recognitionRef2.current = null
       }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop()
-      }
+      // Stop the recorder through stopRecording (defined below) so this effect
+      // never references mediaRecorderRef directly — react-hooks/immutability
+      // forbids mutating a ref that an effect reads.
+      stopRecording()
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current)
       if (audioContextRef.current) audioContextRef.current.close().catch(() => {})
       if (micStreamRef.current) micStreamRef.current.getTracks().forEach((t) => t.stop())
@@ -396,7 +436,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
 
   function startWaveform(stream: MediaStream) {
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)()
+      const AudioContextCtor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AudioContextCtor()
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 64
       const source = ctx.createMediaStreamSource(stream)
@@ -440,7 +483,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setVoiceState('error')
       setVoiceError('Microphone is not supported in this browser.')
-      setTimeout(() => { setVoiceState('idle'); setVoiceError(null) }, 4000)
+      setTimeout(() => {
+        setVoiceState('idle')
+        setVoiceError(null)
+      }, 4000)
       return
     }
 
@@ -458,7 +504,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
     } catch {
       setVoiceState('error')
       setVoiceError('Microphone access denied. Please allow microphone permissions.')
-      setTimeout(() => { setVoiceState('idle'); setVoiceError(null) }, 4000)
+      setTimeout(() => {
+        setVoiceState('idle')
+        setVoiceError(null)
+      }, 4000)
       return
     }
 
@@ -468,36 +517,38 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
     // Roman Urdu (Latin script) is mangled by the English recognizer, so
     // Web Speech API: only use for English (reliable). For Urdu and Roman Urdu,
     // use backend Whisper (auto-detect) which handles all scripts correctly.
-    const SpeechRecognitionAPI =
-      lang === 'en' && typeof window !== 'undefined'
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-        : null
+    const SpeechRecognitionAPI = lang === 'en' ? getSpeechRecognitionCtor() : null
 
     if (SpeechRecognitionAPI) {
       // Real-time path: Web Speech API + MediaRecorder backup
-      const recognition = new SpeechRecognitionAPI()
+      const recognition: SpeechRecognitionLike = new SpeechRecognitionAPI()
       recognition.continuous = true
       recognition.interimResults = true
       recognition.lang = lang === 'ur' ? 'ur-PK' : 'en-US'
 
-    // Timeout: if no speech recognized after 4s, stop Web Speech and
-    // rely on backend Whisper (handles Roman Urdu, Hindi, etc.).
-    speechTimeoutRef.current = setTimeout(() => {
-      if (finalTranscriptRef.current.trim() === '' && recognitionRef2.current === recognition) {
-        recognitionRef2.current.onend = null
-        recognitionRef2.current.stop()
-        recognitionRef2.current = null
-        // Keep recording with MediaRecorder; transcription happens on stop
-      }
-    }, 4000)
+      // Timeout: if no speech recognized after 4s, stop Web Speech and
+      // rely on backend Whisper (handles Roman Urdu, Hindi, etc.).
+      speechTimeoutRef.current = setTimeout(() => {
+        if (
+          finalTranscriptRef.current.trim() === '' &&
+          recognitionRef2.current === recognition
+        ) {
+          recognitionRef2.current.onend = null
+          recognitionRef2.current.stop()
+          recognitionRef2.current = null
+          // Keep recording with MediaRecorder; transcription happens on stop
+        }
+      }, 4000)
 
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
         if (speechTimeoutRef.current) clearTimeout(speechTimeoutRef.current)
         let interim = ''
         let final = ''
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript
-          if (event.results[i].isFinal) {
+          const result = event.results[i]
+          if (!result) continue
+          const transcript = result[0].transcript
+          if (result.isFinal) {
             final += transcript + ' '
           } else {
             interim += transcript
@@ -513,11 +564,14 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         setInput(combined)
       }
 
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event: { error: string }) => {
         if (event.error === 'not-allowed') {
           setVoiceState('error')
           setVoiceError('Microphone access denied. Please allow microphone permissions.')
-          setTimeout(() => { setVoiceState('idle'); setVoiceError(null) }, 4000)
+          setTimeout(() => {
+            setVoiceState('idle')
+            setVoiceError(null)
+          }, 4000)
         } else if (event.error === 'no-speech') {
           // Ignore — user paused
         } else if (event.error === 'network') {
@@ -527,7 +581,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
         } else if (event.error !== 'aborted') {
           setVoiceState('error')
           setVoiceError('Recognition failed. Please try again.')
-          setTimeout(() => { setVoiceState('idle'); setVoiceError(null) }, 4000)
+          setTimeout(() => {
+            setVoiceState('idle')
+            setVoiceError(null)
+          }, 4000)
         }
       }
 
@@ -590,7 +647,10 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
       } catch {
         setVoiceState('error')
         setVoiceError('Transcription failed. Please try again.')
-        setTimeout(() => { setVoiceState('idle'); setVoiceError(null) }, 4000)
+        setTimeout(() => {
+          setVoiceState('idle')
+          setVoiceError(null)
+        }, 4000)
         return
       }
       setVoiceState('idle')
@@ -642,476 +702,489 @@ export function PhysicsChatView({ book, onBack, onClose }: Props) {
     <>
       <div className="flex h-[80vh] max-h-[750px] w-full flex-col overflow-hidden rounded-xl bg-surface-container-lowest shadow-2xl">
         {/* Header */}
-      <header className="flex items-center justify-between border-b border-outline-variant/30 bg-surface-container-low px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={t('back')}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
-          >
-            <ArrowLeftIcon className="h-5 w-5 rtl:-scale-x-100" />
-          </button>
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-container text-on-primary">
-              <SubjectIcon subject={book.subject} className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="text-title-md font-headline font-bold text-on-surface">
-                {t('title', { subject })}
-              </h2>
-              <p className="text-body-sm text-on-surface-variant">
-                {t('subtitle', { board: book.board, class: book.classLevel, subject })}
-              </p>
+        <header className="flex items-center justify-between border-b border-outline-variant/30 bg-surface-container-low px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={t('back')}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
+            >
+              <ArrowLeftIcon className="h-5 w-5 rtl:-scale-x-100" />
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-container text-on-primary">
+                <SubjectIcon subject={book.subject} className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-title-md font-headline font-bold text-on-surface">
+                  {t('title', { subject })}
+                </h2>
+                <p className="text-body-sm text-on-surface-variant">
+                  {t('subtitle', { board: book.board, class: book.classLevel, subject })}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={showHistory ? () => setShowHistory(false) : openHistory}
-            aria-label={t('history')}
-            aria-expanded={showHistory}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
-          >
-            <HistoryIcon className="h-5 w-5" />
-          </button>
-
-          {/* Language selector */}
-          <div className="flex rounded-lg border border-outline-variant/40 bg-surface p-0.5 text-body-sm font-semibold">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={() => {
-                stopSpeech()
-                setLang('en')
-              }}
-              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
-                lang === 'en'
-                  ? 'bg-primary text-on-primary shadow-sm'
-                  : 'text-on-surface-variant hover:text-on-surface'
-              }`}
+              onClick={showHistory ? () => setShowHistory(false) : openHistory}
+              aria-label={t('history')}
+              aria-expanded={showHistory}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
             >
-              EN
+              <HistoryIcon className="h-5 w-5" />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeech()
-                setLang('ur-Latn')
-              }}
-              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
-                lang === 'ur-Latn'
-                  ? 'bg-primary text-on-primary shadow-sm'
-                  : 'text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              Roman
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                stopSpeech()
-                setLang('ur')
-              }}
-              className={`rounded-md px-2.5 py-1 font-urdu text-xs transition-colors ${
-                lang === 'ur'
-                  ? 'bg-primary text-on-primary shadow-sm'
-                  : 'text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              اردو
-            </button>
-          </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('close')}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
-          >
-            <CloseIcon className="h-5 w-5" />
-          </button>
-
-          {/* Avatar toggle — icon-only, no visible text */}
-          <AvatarToggle
-            label={t('avatar')}
-            isOpen={avatarToggleOpen}
-            onToggle={() => {
-              setAvatarToggleOpen((o) => !o)
-              // Turning the toggle off also closes the avatar window.
-              if (avatarToggleOpen) {
-                setAvatarViewOpen(false)
-              }
-            }}
-          />
-        </div>
-      </header>
-
-      {/* Messages Scroll Area */}
-      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
-        {/* Welcome message */}
-        <div className="rounded-xl border border-secondary/20 bg-secondary-container/20 p-4 text-start">
-          <div className="flex items-start gap-3">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary-container text-on-secondary-container">
-              <SparkIcon className="h-4 w-4" />
-            </span>
-            <div className="space-y-2">
-              <p className="text-body-md text-on-surface">
-                {t('welcome', { class: book.classLevel, subject })}
-              </p>
-              {quickChips.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {quickChips.map((chip, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => handleSend(chip)}
-                      className="rounded-full border border-outline-variant/60 bg-surface px-3 py-1 text-xs font-medium text-primary transition-colors hover:border-primary hover:bg-primary-container/10"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Past conversations */}
-        {showHistory && (
-          <section
-            aria-label={t('history')}
-            className="rounded-xl border border-outline-variant/40 bg-surface-container p-3"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-body-sm font-semibold text-on-surface">{t('history')}</p>
+            {/* Language selector */}
+            <div className="flex rounded-lg border border-outline-variant/40 bg-surface p-0.5 text-body-sm font-semibold">
               <button
                 type="button"
-                onClick={startNewChat}
-                className="text-xs font-semibold text-primary underline hover:opacity-80"
+                onClick={() => {
+                  stopSpeech()
+                  setLang('en')
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+                  lang === 'en'
+                    ? 'bg-primary text-on-primary shadow-sm'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
               >
-                {t('newChat')}
+                EN
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeech()
+                  setLang('ur-Latn')
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+                  lang === 'ur-Latn'
+                    ? 'bg-primary text-on-primary shadow-sm'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                Roman
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopSpeech()
+                  setLang('ur')
+                }}
+                className={`rounded-md px-2.5 py-1 font-urdu text-xs transition-colors ${
+                  lang === 'ur'
+                    ? 'bg-primary text-on-primary shadow-sm'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                اردو
               </button>
             </div>
 
-            {historyError ? (
-              <p className="mt-2 text-body-sm text-on-surface-variant">{t('historyError')}</p>
-            ) : sessions === null ? (
-              <p className="mt-2 text-body-sm text-on-surface-variant">{t('thinking')}</p>
-            ) : sessions.length === 0 ? (
-              <p className="mt-2 text-body-sm text-on-surface-variant">{t('historyEmpty')}</p>
-            ) : (
-              <ul className="mt-2 flex flex-col gap-1">
-                {sessions.map((session) => (
-                  <li key={session.id}>
-                    <button
-                      type="button"
-                      onClick={() => loadSession(session.id)}
-                      className="flex w-full flex-col items-start rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-surface-variant"
-                    >
-                      <span className="line-clamp-1 text-body-sm text-on-surface">
-                        {session.opening_question ?? t('history')}
-                      </span>
-                      <span className="text-xs text-on-surface-variant">
-                        {session.chapter !== null && `${t('chapter')} ${session.chapter} · `}
-                        {new Date(session.started_at).toLocaleDateString()}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('close')}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-variant"
+            >
+              <CloseIcon className="h-5 w-5" />
+            </button>
 
-        {/* Message bubbles */}
-        {messages.map((msg, index) => (
-          <div
-            key={index}
-            className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-          >
+            {/* Avatar toggle — icon-only, no visible text */}
+            <AvatarToggle
+              label={t('avatar')}
+              isOpen={avatarToggleOpen}
+              onToggle={() => {
+                setAvatarToggleOpen((o) => !o)
+                // Turning the toggle off also closes the avatar window.
+                if (avatarToggleOpen) {
+                  setAvatarViewOpen(false)
+                }
+              }}
+            />
+          </div>
+        </header>
+
+        {/* Messages Scroll Area */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
+          {/* Welcome message */}
+          <div className="rounded-xl border border-secondary/20 bg-secondary-container/20 p-4 text-start">
+            <div className="flex items-start gap-3">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary-container text-on-secondary-container">
+                <SparkIcon className="h-4 w-4" />
+              </span>
+              <div className="space-y-2">
+                <p className="text-body-md text-on-surface">
+                  {t('welcome', { class: book.classLevel, subject })}
+                </p>
+                {quickChips.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {quickChips.map((chip, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleSend(chip)}
+                        className="rounded-full border border-outline-variant/60 bg-surface px-3 py-1 text-xs font-medium text-primary transition-colors hover:border-primary hover:bg-primary-container/10"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Past conversations */}
+          {showHistory && (
+            <section
+              aria-label={t('history')}
+              className="rounded-xl border border-outline-variant/40 bg-surface-container p-3"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-body-sm font-semibold text-on-surface">{t('history')}</p>
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="text-xs font-semibold text-primary underline hover:opacity-80"
+                >
+                  {t('newChat')}
+                </button>
+              </div>
+
+              {historyError ? (
+                <p className="mt-2 text-body-sm text-on-surface-variant">{t('historyError')}</p>
+              ) : sessions === null ? (
+                <p className="mt-2 text-body-sm text-on-surface-variant">{t('thinking')}</p>
+              ) : sessions.length === 0 ? (
+                <p className="mt-2 text-body-sm text-on-surface-variant">{t('historyEmpty')}</p>
+              ) : (
+                <ul className="mt-2 flex flex-col gap-1">
+                  {sessions.map((session) => (
+                    <li key={session.id}>
+                      <button
+                        type="button"
+                        onClick={() => loadSession(session.id)}
+                        className="flex w-full flex-col items-start rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-surface-variant"
+                      >
+                        <span className="line-clamp-1 text-body-sm text-on-surface">
+                          {session.opening_question ?? t('history')}
+                        </span>
+                        <span className="text-xs text-on-surface-variant">
+                          {session.chapter !== null && `${t('chapter')} ${session.chapter} · `}
+                          {new Date(session.started_at).toLocaleDateString()}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {/* Message bubbles */}
+          {messages.map((msg, index) => (
             <div
-              className={`rounded-2xl px-4 py-3 text-body-md shadow-sm sm:max-w-[80%] ${
-                msg.role === 'user'
-                  ? 'rounded-te-sm bg-primary text-on-primary'
-                  : msg.error
-                    ? 'rounded-ts-sm border border-error/40 bg-error-container text-on-error-container'
-                    : 'rounded-ts-sm border border-outline-variant/30 bg-surface-container-high text-on-surface'
-              }`}
+              key={index}
+              className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               <div
-                className={msg.role === 'assistant' && !msg.error ? '' : 'whitespace-pre-wrap'}
+                className={`rounded-2xl px-4 py-3 text-body-md shadow-sm sm:max-w-[80%] ${
+                  msg.role === 'user'
+                    ? 'rounded-te-sm bg-primary text-on-primary'
+                    : msg.error
+                      ? 'rounded-ts-sm border border-error/40 bg-error-container text-on-error-container'
+                      : 'rounded-ts-sm border border-outline-variant/30 bg-surface-container-high text-on-surface'
+                }`}
               >
-                {/*
+                <div
+                  className={
+                    msg.role === 'assistant' && !msg.error ? '' : 'whitespace-pre-wrap'
+                  }
+                >
+                  {/*
                   Markdown and LaTeX for the tutor's own answers only. A student's
                   message is their typed input and stays plain text — see
                   TutorMarkdown's header for why that boundary is deliberate.
                 */}
-                {msg.role === 'assistant' && !msg.error ? (
-                  <TutorMarkdown content={msg.content} />
-                ) : (
-                  msg.content
-                )}
-                {msg.streaming && (
-                  <span
-                    aria-hidden="true"
-                    className="ms-0.5 inline-block w-[2px] animate-pulse bg-current align-middle"
-                    style={{ height: '1em' }}
-                  />
-                )}
-              </div>
+                  {msg.role === 'assistant' && !msg.error ? (
+                    <TutorMarkdown content={msg.content} />
+                  ) : (
+                    msg.content
+                  )}
+                  {msg.streaming && (
+                    <span
+                      aria-hidden="true"
+                      className="ms-0.5 inline-block w-[2px] animate-pulse bg-current align-middle"
+                      style={{ height: '1em' }}
+                    />
+                  )}
+                </div>
 
-              {/*
+                {/*
                 A keyword match presented as a textbook answer is the failure
                 this notice exists to prevent. Shown only when the tier is
                 `heuristic` for a reason OTHER than a reference lookup - see
                 `isDegraded`.
               */}
-              {!msg.streaming && msg.role === 'assistant' && !msg.error && msg.content && (
-                <div className="mt-2 flex items-center gap-1">
-                  <SpeakButton
-                    id={`assistant-${index}`}
-                    text={msg.content}
-                    language={lang}
-                    gender={ttsGender}
-                    labels={{
-                      speak: t('speak'),
-                      stop: t('stop'),
-                      pause: t('pause'),
-                      resume: t('resume'),
-                    }}
-                  />
-                  {/* Opens the avatar window and asks it to read this answer
+                {!msg.streaming && msg.role === 'assistant' && !msg.error && msg.content && (
+                  <div className="mt-2 flex items-center gap-1">
+                    <SpeakButton
+                      id={`assistant-${index}`}
+                      text={msg.content}
+                      language={lang}
+                      gender={ttsGender}
+                      labels={{
+                        speak: t('speak'),
+                        stop: t('stop'),
+                        pause: t('pause'),
+                        resume: t('resume'),
+                      }}
+                    />
+                    {/* Opens the avatar window and asks it to read this answer
                       once the avatar model has loaded. */}
-                  <button
-                    type="button"
-                    aria-label={t('avatarRead')}
-                    title={t('avatarRead')}
-                    onClick={() => {
-                      setAvatarToggleOpen(true)
-                      setAvatarViewOpen(true)
-                      setAvatarAutoSpeak({ id: `assistant-${index}`, text: msg.content })
-                    }}
-                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-outline bg-surface text-on-surface transition-colors hover:border-primary hover:bg-surface-container-high"
-                  >
-                    <AvatarIcon className="h-5 w-5" />
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      aria-label={t('avatarRead')}
+                      title={t('avatarRead')}
+                      onClick={() => {
+                        setAvatarToggleOpen(true)
+                        setAvatarViewOpen(true)
+                        setAvatarAutoSpeak({ id: `assistant-${index}`, text: msg.content })
+                      }}
+                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-outline bg-surface text-on-surface transition-colors hover:border-primary hover:bg-surface-container-high"
+                    >
+                      <AvatarIcon className="h-5 w-5" />
+                    </button>
+                  </div>
+                )}
 
-              {isDegraded(msg) && (
-                <p className="mt-2 flex items-start gap-1.5 rounded-md bg-surface-container px-2 py-1.5 text-xs text-on-surface-variant">
-                  <SparkIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{t('degradedNotice')}</span>
-                </p>
-              )}
+                {isDegraded(msg) && (
+                  <p className="mt-2 flex items-start gap-1.5 rounded-md bg-surface-container px-2 py-1.5 text-xs text-on-surface-variant">
+                    <SparkIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{t('degradedNotice')}</span>
+                  </p>
+                )}
 
-              {msg.error && (
-                <div className="mt-2 flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')
-                      if (lastUserMsg) handleSend(lastUserMsg.content)
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold underline hover:opacity-80"
-                  >
-                    {t('retry')}
-                  </button>
-                </div>
-              )}
+                {msg.error && (
+                  <div className="mt-2 flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lastUserMsg = [...messages]
+                          .reverse()
+                          .find((m) => m.role === 'user')
+                        if (lastUserMsg) handleSend(lastUserMsg.content)
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold underline hover:opacity-80"
+                    >
+                      {t('retry')}
+                    </button>
+                  </div>
+                )}
 
-              {/*
+                {/*
                 The cropped figure. Same-origin by necessity: the CSP is
                 `img-src 'self' data:`, so an external URL here is blocked.
               */}
-              {msg.figure && (
-                <TutorFigure
-                  messageId={msg.figure.messageId}
-                  alt={msg.figure.caption || `${t('page')} ${msg.figure.page}`}
-                  caption={msg.figure.caption}
-                />
-              )}
+                {msg.figure && (
+                  <TutorFigure
+                    messageId={msg.figure.messageId}
+                    alt={msg.figure.caption || `${t('page')} ${msg.figure.page}`}
+                    caption={msg.figure.caption}
+                  />
+                )}
 
-              {/* Citations Preview Chips */}
-              {msg.pages && msg.pages.length > 0 && (
-                <div className="mt-3 border-t border-outline-variant/30 pt-2">
-                  <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-                    <BookIcon className="h-3.5 w-3.5" />
-                    {t('references')}:
-                  </p>
-                  <div className="mt-1.5 flex flex-wrap gap-2">
-                    {msg.pages.map((p) => (
-                      <button
-                        key={p.page}
-                        type="button"
-                        onClick={() => setPreviewPage(p.page)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-surface px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-on-primary"
-                      >
-                        <span>
-                          {t('page')} {p.page}
-                        </span>
-                        {p.chapter && (
-                          <span className="text-on-surface-variant">
-                            ({t('chapter')} {p.chapter})
+                {/* Citations Preview Chips */}
+                {msg.pages && msg.pages.length > 0 && (
+                  <div className="mt-3 border-t border-outline-variant/30 pt-2">
+                    <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
+                      <BookIcon className="h-3.5 w-3.5" />
+                      {t('references')}:
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      {msg.pages.map((p) => (
+                        <button
+                          key={p.page}
+                          type="button"
+                          onClick={() => setPreviewPage(p.page)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-surface px-2.5 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-on-primary"
+                        >
+                          <span>
+                            {t('page')} {p.page}
                           </span>
-                        )}
-                      </button>
-                    ))}
+                          {p.chapter && (
+                            <span className="text-on-surface-variant">
+                              ({t('chapter')} {p.chapter})
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
 
-        {/* Loading / Thinking bubble */}
-        {loading && (
-          <div className="flex items-start">
-            <div className="rounded-ts-sm flex items-center gap-2 rounded-2xl border border-outline-variant/30 bg-surface-container-high px-4 py-3 text-body-sm text-on-surface-variant shadow-sm">
-              <span className="h-2 w-2 animate-ping rounded-full bg-primary" />
-              <span>{t('thinking')}</span>
-            </div>
-          </div>
-        )}
-
-        <div ref={messagesEndRef} />
-      </div>
-
-      {/* Input Form Footer */}
-      <footer className="border-t border-outline-variant/30 bg-surface-container-low p-3 sm:p-4">
-        {voiceError && (
-          <p className="mb-2 text-center text-xs text-error">{voiceError}</p>
-        )}
-        <form onSubmit={onSubmit} className="flex items-center gap-2">
-          <input
-            ref={inputRef}
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={loading || voiceState === 'processing'}
-            placeholder={t('inputPlaceholder', { subject })}
-            className="flex-1 rounded-lg border border-outline bg-surface px-4 py-2.5 text-body-md text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
-          />
-          {/* Waveform visualization while recording */}
-          {voiceState === 'recording' && (
-            <div className="flex items-center gap-0.5 px-1" aria-hidden="true">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <span
-                  key={i}
-                  className="w-1 rounded-full bg-error transition-all duration-75"
-                  style={{
-                    height: `${Math.max(4, audioLevel * 24 + Math.sin(Date.now() / 200 + i) * 4)}px`,
-                  }}
-                />
-              ))}
+          {/* Loading / Thinking bubble */}
+          {loading && (
+            <div className="flex items-start">
+              <div className="rounded-ts-sm flex items-center gap-2 rounded-2xl border border-outline-variant/30 bg-surface-container-high px-4 py-3 text-body-sm text-on-surface-variant shadow-sm">
+                <span className="h-2 w-2 animate-ping rounded-full bg-primary" />
+                <span>{t('thinking')}</span>
+              </div>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={toggleRecording}
-            disabled={loading || voiceState === 'processing'}
-            aria-label={voiceState === 'recording' ? t('micStop') : t('mic')}
-            className={`relative inline-flex h-11 w-11 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
-              voiceState === 'recording'
-                ? 'bg-error text-on-error shadow-lg shadow-error/30 scale-110'
-                : voiceState === 'processing'
-                  ? 'border border-outline bg-surface text-on-surface-variant'
-                  : voiceState === 'error'
-                    ? 'border border-error bg-error-container text-on-error-container'
-                    : 'border border-outline bg-surface text-on-surface hover:bg-surface-container-high hover:border-primary'
-            }`}
-          >
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input Form Footer */}
+        <footer className="border-t border-outline-variant/30 bg-surface-container-low p-3 sm:p-4">
+          {voiceError && <p className="mb-2 text-center text-xs text-error">{voiceError}</p>}
+          <form onSubmit={onSubmit} className="flex items-center gap-2">
+            <input
+              ref={inputRef}
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              disabled={loading || voiceState === 'processing'}
+              placeholder={t('inputPlaceholder', { subject })}
+              className="flex-1 rounded-lg border border-outline bg-surface px-4 py-2.5 text-body-md text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
+            />
+            {/* Waveform visualization while recording */}
             {voiceState === 'recording' && (
-              <span className="absolute inset-0 rounded-full animate-ping bg-error/30" aria-hidden="true" />
+              <div className="flex items-center gap-0.5 px-1" aria-hidden="true">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <span
+                    key={i}
+                    className="w-1 rounded-full bg-error transition-all duration-75"
+                    style={{
+                      height: `${Math.max(4, audioLevel * 24 + Math.sin(i * 1.3) * 4)}px`,
+                    }}
+                  />
+                ))}
+              </div>
             )}
-            {voiceState === 'processing' ? (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
-            ) : voiceState === 'error' ? (
-              <MicOffIcon className="h-5 w-5" />
-            ) : (
-              <MicIcon className="h-5 w-5" />
-            )}
-          </button>
 
-          {/* Gender toggle for TTS voice */}
-          <button
-            type="button"
-            onClick={() => setTtsGender(ttsGender === 'female' ? 'male' : 'female')}
-            aria-label={`TTS voice: ${ttsGender}`}
-            title={`Voice: ${ttsGender}`}
-            className="inline-flex h-11 w-9 items-center justify-center rounded-full border border-outline bg-surface text-xs font-bold text-on-surface transition-colors hover:bg-surface-container-high"
+            <button
+              type="button"
+              onClick={toggleRecording}
+              disabled={loading || voiceState === 'processing'}
+              aria-label={voiceState === 'recording' ? t('micStop') : t('mic')}
+              className={`relative inline-flex h-11 w-11 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
+                voiceState === 'recording'
+                  ? 'scale-110 bg-error text-on-error shadow-lg shadow-error/30'
+                  : voiceState === 'processing'
+                    ? 'border border-outline bg-surface text-on-surface-variant'
+                    : voiceState === 'error'
+                      ? 'border border-error bg-error-container text-on-error-container'
+                      : 'border border-outline bg-surface text-on-surface hover:border-primary hover:bg-surface-container-high'
+              }`}
+            >
+              {voiceState === 'recording' && (
+                <span
+                  className="absolute inset-0 animate-ping rounded-full bg-error/30"
+                  aria-hidden="true"
+                />
+              )}
+              {voiceState === 'processing' ? (
+                <span
+                  className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                  aria-hidden="true"
+                />
+              ) : voiceState === 'error' ? (
+                <MicOffIcon className="h-5 w-5" />
+              ) : (
+                <MicIcon className="h-5 w-5" />
+              )}
+            </button>
+
+            {/* Gender toggle for TTS voice */}
+            <button
+              type="button"
+              onClick={() => setTtsGender(ttsGender === 'female' ? 'male' : 'female')}
+              aria-label={`TTS voice: ${ttsGender}`}
+              title={`Voice: ${ttsGender}`}
+              className="inline-flex h-11 w-9 items-center justify-center rounded-full border border-outline bg-surface text-xs font-bold text-on-surface transition-colors hover:bg-surface-container-high"
+            >
+              {ttsGender === 'female' ? 'F' : 'M'}
+            </button>
+
+            <button
+              type="submit"
+              disabled={
+                !input.trim() ||
+                loading ||
+                voiceState === 'processing' ||
+                voiceState === 'recording'
+              }
+              aria-label={t('send')}
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2.5 font-semibold text-on-primary transition-colors hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>{t('send')}</span>
+              <SendIcon className="h-4 w-4 rtl:-scale-x-100" />
+            </button>
+          </form>
+          <p className="mt-2 text-center text-xs text-on-surface-variant">
+            {t('disclaimer', { board: boardName, class: book.classLevel, subject })}
+          </p>
+        </footer>
+
+        {/* Page Zoom Preview Modal */}
+        {previewPage && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
           >
-            {ttsGender === 'female' ? 'F' : 'M'}
-          </button>
-
-          <button
-            type="submit"
-            disabled={!input.trim() || loading || voiceState === 'processing' || voiceState === 'recording'}
-            aria-label={t('send')}
-            className="inline-flex h-11 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2.5 font-semibold text-on-primary transition-colors hover:bg-primary-container disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <span>{t('send')}</span>
-            <SendIcon className="h-4 w-4 rtl:-scale-x-100" />
-          </button>
-        </form>
-        <p className="mt-2 text-center text-xs text-on-surface-variant">
-          {t('disclaimer', { board: boardName, class: book.classLevel, subject })}
-        </p>
-      </footer>
-
-      {/* Page Zoom Preview Modal */}
-      {previewPage && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-        >
-          <div className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-xl bg-surface-container-lowest p-2 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-outline-variant/30 px-3 py-2">
-              <h3 className="text-title-sm font-headline font-bold text-on-surface">
-                {t('previewTitle', { page: previewPage, subject })}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPreviewPage(null)}
-                aria-label={t('close')}
-                className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface-variant"
-              >
-                <CloseIcon className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="max-h-[75vh] overflow-y-auto p-2">
-              {/*
+            <div className="relative max-h-[90vh] max-w-2xl overflow-hidden rounded-xl bg-surface-container-lowest p-2 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-outline-variant/30 px-3 py-2">
+                <h3 className="text-title-sm font-headline font-bold text-on-surface">
+                  {t('previewTitle', { page: previewPage, subject })}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPage(null)}
+                  aria-label={t('close')}
+                  className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-surface-variant"
+                >
+                  <CloseIcon className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="max-h-[75vh] overflow-y-auto p-2">
+                {/*
                 Fetched with the bearer token and shown as a data: URI - the page
                 route is authenticated and checks the book is the student's.
               */}
-              <TutorPageImage bookId={book.bookId} page={previewPage} />
-              <p className="mt-2 text-center text-xs text-on-surface-variant">
-                {t('previewSource', { board: boardName, class: book.classLevel, subject })}
-              </p>
+                <TutorPageImage bookId={book.bookId} page={previewPage} />
+                <p className="mt-2 text-center text-xs text-on-surface-variant">
+                  {t('previewSource', { board: boardName, class: book.classLevel, subject })}
+                </p>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>
 
-    {avatarViewOpen && (
-      <AvatarView
-        isOpen={avatarToggleOpen}
-        onClose={() => setAvatarViewOpen(false)}
-        lang={lang}
-        captionText={captionText}
-        captionSpeaking={captionSpeaking}
-        speechStatus={speech.status}
-        ttsGender={ttsGender}
-        autoSpeakId={avatarAutoSpeak?.id ?? null}
-        autoSpeakText={avatarAutoSpeak?.text ?? ''}
-      />
-    )}
+      {avatarViewOpen && (
+        <AvatarView
+          isOpen={avatarToggleOpen}
+          onClose={() => setAvatarViewOpen(false)}
+          lang={lang}
+          captionText={captionText}
+          captionSpeaking={captionSpeaking}
+          speechStatus={speech.status}
+          ttsGender={ttsGender}
+          autoSpeakId={avatarAutoSpeak?.id ?? null}
+          autoSpeakText={avatarAutoSpeak?.text ?? ''}
+        />
+      )}
     </>
   )
 }

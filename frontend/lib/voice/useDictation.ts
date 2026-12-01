@@ -42,15 +42,18 @@ export function useDictation({
 
   // Latest values, so the callbacks stay stable across renders.
   const onTranscriptRef = useRef(onTranscript)
-  onTranscriptRef.current = onTranscript
   const onErrorRef = useRef(onError)
-  onErrorRef.current = onError
   const messagesRef = useRef(messages)
-  messagesRef.current = messages
   const hintRef = useRef(languageHint)
-  hintRef.current = languageHint
   const scriptRef = useRef(targetScript)
-  scriptRef.current = targetScript
+
+  useEffect(() => {
+    onTranscriptRef.current = onTranscript
+    onErrorRef.current = onError
+    messagesRef.current = messages
+    hintRef.current = languageHint
+    scriptRef.current = targetScript
+  })
 
   const stopMeter = useCallback(() => {
     if (rafRef.current !== null) {
@@ -112,7 +115,10 @@ export function useDictation({
 
     // Cosmetic level meter; a failure here must not stop the recording.
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)()
+      const AudioContextCtor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AudioContextCtor()
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 64
       ctx.createMediaStreamSource(stream).connect(analyser)

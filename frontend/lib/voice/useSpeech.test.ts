@@ -6,13 +6,7 @@ vi.mock('@/lib/api/endpoints', () => ({
 }))
 
 import { speakText } from '@/lib/api/endpoints'
-import {
-  getCurrentAudioElement,
-  resumeSpeech,
-  speak,
-  stopSpeech,
-  useSpeech,
-} from './useSpeech'
+import { getCurrentAudioElement, resumeSpeech, speak, stopSpeech, useSpeech } from './useSpeech'
 
 const speakTextMock = vi.mocked(speakText)
 

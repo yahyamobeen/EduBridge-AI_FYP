@@ -48,7 +48,17 @@ type Props = {
  * Full WebGL disposal on unmount / close. Graceful error fallback if WebGL
  * or the model fails to load — TTS audio continues uninterrupted.
  */
-export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking, speechStatus, ttsGender, autoSpeakId, autoSpeakText }: Props) {
+export function AvatarView({
+  isOpen,
+  onClose,
+  lang,
+  captionText,
+  captionSpeaking,
+  speechStatus,
+  ttsGender,
+  autoSpeakId,
+  autoSpeakText,
+}: Props) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
@@ -193,225 +203,230 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
     primitiveHeadRef.current = null
   }, [stopLipSync])
 
-  const initThree = useCallback(() => {
-    const viewport = viewportRef.current
-    if (!viewport || !isOpen) return
+  const initThree = useCallback(
+    () => {
+      const viewport = viewportRef.current
+      if (!viewport || !isOpen) return
 
-    let active = true
+      let active = true
 
-    try {
-      setIsInitializing(true)
-      setError(null)
-
-      // Guard against zero-size viewport (not laid out yet) so the canvas is never 0x0.
-      const width = viewport.clientWidth || 400
-      const height = viewport.clientHeight || 300
-
-      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-      renderer.setSize(width, height)
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-      viewport.appendChild(renderer.domElement)
-      rendererRef.current = renderer
-
-      const scene = new THREE.Scene()
-      // Transparent canvas: the white translucent panel shows through (renderer alpha: true).
-      scene.background = null
-      sceneRef.current = scene
-
-      const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100)
-      camera.position.set(0, 0.9, 1.8)
-      camera.lookAt(0, 0.15, 0)
-      cameraRef.current = camera
-
-      const controls = new OrbitControls(camera, renderer.domElement)
-      controls.target.set(0, 0.15, 0)
-      controls.enableDamping = true
-      controls.dampingFactor = 0.05
-      controls.minDistance = 2.5
-      controls.maxDistance = 8
-      controls.maxPolarAngle = Math.PI / 2 - 0.1 // prevent flipping over
-      controls.update()
-      controlsRef.current = controls
-
-      const ambient = new THREE.AmbientLight(0xffffff, 0.5)
-      scene.add(ambient)
-      const key = new THREE.DirectionalLight(0xffffff, 1)
-      key.position.set(2, 3, 2)
-      scene.add(key)
-      const fill = new THREE.DirectionalLight(0x7788ff, 0.4)
-      fill.position.set(-2, 1, 1)
-      scene.add(fill)
-
-      // Fallback primitive head (renders while VRM loads, or if VRM fails).
-      const fallback = buildPrimitiveHead()
-      scene.add(fallback.head)
-      jawMeshRef.current = fallback.jaw
-      primitiveHeadRef.current = fallback.head
-
-      // Try loading Avatar.vrm via VRMLoaderPlugin.
-      const loader = new GLTFLoader()
-      loader.register((parser) => new VRMLoaderPlugin(parser))
-
-      // Timeout: if VRM doesn't load within 10s, keep primitive fallback.
-      const VRM_LOAD_TIMEOUT_MS = 10_000
-      vrmLoadTimeoutRef.current = setTimeout(() => {
-        if (!active || hasVrm || modelLoaded) return
-        setModelLoaded(true)
+      try {
+        setIsInitializing(true)
         setError(null)
-        setIsInitializing(false)
-      }, VRM_LOAD_TIMEOUT_MS)
 
-      loader.load(
-        '/Avatar.vrm',
-        (gltf) => {
-          if (!active) return
-          if (vrmLoadTimeoutRef.current) {
-            clearTimeout(vrmLoadTimeoutRef.current)
-            vrmLoadTimeoutRef.current = null
-          }
-          try {
-            const vrm = gltf.userData.vrm as VRM | undefined
-            if (vrm) {
-              scene.add(vrm.scene)
-              vrmRef.current = vrm
+        // Guard against zero-size viewport (not laid out yet) so the canvas is never 0x0.
+        const width = viewport.clientWidth || 400
+        const height = viewport.clientHeight || 300
 
-              const skinned = vrm.scene.children.find(
-                (c: THREE.Object3D): c is THREE.SkinnedMesh => c.type === 'SkinnedMesh'
-              )
-              if (skinned) {
-                vrmMeshRef.current = skinned
-                skinned.position.set(0, 0, 0)
-                skinned.scale.setScalar(VRM_SCALE)
-                skinned.updateMatrixWorld()
-              } else {
-                // No SkinnedMesh child found by the heuristic: scale the whole
-                // vrm.scene so the model is still sized for the camera distance.
-                vrm.scene.scale.setScalar(VRM_SCALE)
-                vrm.scene.updateMatrixWorld()
-              }
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+        renderer.setSize(width, height)
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+        viewport.appendChild(renderer.domElement)
+        rendererRef.current = renderer
 
-              // Resting pose: rotate the upper arms down out of the T-pose into
-              // a natural slight A-pose. Runs whenever a humanoid exists — NOT
-              // only inside the skinned-mesh branch (that left the model in a
-              // T-pose whenever the heuristic missed the mesh). Prefer the
-              // normalized bones of three-vrm 3.x; fall back to raw bones.
-              const humanoid = vrm.humanoid
-              if (humanoid) {
-                const hasNormalized = typeof humanoid.getNormalizedBoneNode === 'function'
-                const bone = (
-                  name:
-                    | 'leftUpperArm'
-                    | 'rightUpperArm'
-                    | 'leftLowerArm'
-                    | 'rightLowerArm'
-                    | 'head'
-                    | 'spine',
-                ) =>
-                  (hasNormalized ? humanoid.getNormalizedBoneNode(name) : null) ??
-                  humanoid.getRawBoneNode(name)
-                // Normalized space takes a large z rotation to bring the arms
-                // down (~77°); raw bones of a VRM 0.x model use ~83°.
-                const down = hasNormalized ? (Math.PI / 2) * 0.85 : 1.45
-                const leftArm = bone('leftUpperArm')
-                const rightArm = bone('rightUpperArm')
-                const head = bone('head')
-                const spine = bone('spine')
-                if (leftArm) {
-                  leftUpperArmRef.current = leftArm
-                  leftArm.rotation.z = -down
-                  leftArm.updateMatrixWorld()
+        const scene = new THREE.Scene()
+        // Transparent canvas: the white translucent panel shows through (renderer alpha: true).
+        scene.background = null
+        sceneRef.current = scene
+
+        const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100)
+        camera.position.set(0, 0.9, 1.8)
+        camera.lookAt(0, 0.15, 0)
+        cameraRef.current = camera
+
+        const controls = new OrbitControls(camera, renderer.domElement)
+        controls.target.set(0, 0.15, 0)
+        controls.enableDamping = true
+        controls.dampingFactor = 0.05
+        controls.minDistance = 2.5
+        controls.maxDistance = 8
+        controls.maxPolarAngle = Math.PI / 2 - 0.1 // prevent flipping over
+        controls.update()
+        controlsRef.current = controls
+
+        const ambient = new THREE.AmbientLight(0xffffff, 0.5)
+        scene.add(ambient)
+        const key = new THREE.DirectionalLight(0xffffff, 1)
+        key.position.set(2, 3, 2)
+        scene.add(key)
+        const fill = new THREE.DirectionalLight(0x7788ff, 0.4)
+        fill.position.set(-2, 1, 1)
+        scene.add(fill)
+
+        // Fallback primitive head (renders while VRM loads, or if VRM fails).
+        const fallback = buildPrimitiveHead()
+        scene.add(fallback.head)
+        jawMeshRef.current = fallback.jaw
+        primitiveHeadRef.current = fallback.head
+
+        // Try loading Avatar.vrm via VRMLoaderPlugin.
+        const loader = new GLTFLoader()
+        loader.register((parser) => new VRMLoaderPlugin(parser))
+
+        // Timeout: if VRM doesn't load within 10s, keep primitive fallback.
+        const VRM_LOAD_TIMEOUT_MS = 10_000
+        vrmLoadTimeoutRef.current = setTimeout(() => {
+          if (!active || hasVrm || modelLoaded) return
+          setModelLoaded(true)
+          setError(null)
+          setIsInitializing(false)
+        }, VRM_LOAD_TIMEOUT_MS)
+
+        loader.load(
+          '/Avatar.vrm',
+          (gltf) => {
+            if (!active) return
+            if (vrmLoadTimeoutRef.current) {
+              clearTimeout(vrmLoadTimeoutRef.current)
+              vrmLoadTimeoutRef.current = null
+            }
+            try {
+              const vrm = gltf.userData.vrm as VRM | undefined
+              if (vrm) {
+                scene.add(vrm.scene)
+                vrmRef.current = vrm
+
+                const skinned = vrm.scene.children.find(
+                  (c: THREE.Object3D): c is THREE.SkinnedMesh => c.type === 'SkinnedMesh',
+                )
+                if (skinned) {
+                  vrmMeshRef.current = skinned
+                  skinned.position.set(0, 0, 0)
+                  skinned.scale.setScalar(VRM_SCALE)
+                  skinned.updateMatrixWorld()
+                } else {
+                  // No SkinnedMesh child found by the heuristic: scale the whole
+                  // vrm.scene so the model is still sized for the camera distance.
+                  vrm.scene.scale.setScalar(VRM_SCALE)
+                  vrm.scene.updateMatrixWorld()
                 }
-                if (rightArm) {
-                  rightUpperArmRef.current = rightArm
-                  rightArm.rotation.z = down
-                  rightArm.updateMatrixWorld()
-                }
-                const leftForearm = bone('leftLowerArm')
-                if (leftForearm) leftForearmRef.current = leftForearm
-                const rightForearm = bone('rightLowerArm')
-                if (rightForearm) rightForearmRef.current = rightForearm
-                if (head) {
-                  headRef.current = head
-                }
-                if (spine) {
-                  spineRef.current = spine
-                }
-                baseArmZRef.current = { left: -down, right: down }
-              }
 
-              // Chest-up framing: aim at head/chest and zoom so ~55% of the
-              // (scaled) model height fills the view. Box is measured after the
-              // VRM_SCALE was applied so the distance matches the visible size.
-              const box = new THREE.Box3().setFromObject(vrm.scene)
-              const framing = computeChestUpFraming(box.min, box.max, camera.fov)
-              controls.target.set(framing.target.x, framing.target.y, framing.target.z)
-              camera.position.set(framing.cameraPosition.x, framing.cameraPosition.y, framing.cameraPosition.z)
-              camera.lookAt(controls.target)
-              controls.minDistance = 0.6
-              controls.maxDistance = 3.0
-              controls.update()
-
-              // Remove primitive head now that VRM is loaded.
-              const primitive = primitiveHeadRef.current
-              if (primitive && primitive.parent) {
-                primitive.parent.remove(primitive)
-                primitive.traverse((obj: THREE.Object3D) => {
-                  if (obj instanceof THREE.Mesh) {
-                    obj.geometry.dispose()
-                    if (Array.isArray(obj.material)) {
-                      obj.material.forEach((m) => m.dispose())
-                    } else if (obj.material) {
-                      obj.material.dispose()
-                    }
+                // Resting pose: rotate the upper arms down out of the T-pose into
+                // a natural slight A-pose. Runs whenever a humanoid exists — NOT
+                // only inside the skinned-mesh branch (that left the model in a
+                // T-pose whenever the heuristic missed the mesh). Prefer the
+                // normalized bones of three-vrm 3.x; fall back to raw bones.
+                const humanoid = vrm.humanoid
+                if (humanoid) {
+                  const hasNormalized = typeof humanoid.getNormalizedBoneNode === 'function'
+                  const bone = (
+                    name:
+                      | 'leftUpperArm'
+                      | 'rightUpperArm'
+                      | 'leftLowerArm'
+                      | 'rightLowerArm'
+                      | 'head'
+                      | 'spine',
+                  ) =>
+                    (hasNormalized ? humanoid.getNormalizedBoneNode(name) : null) ??
+                    humanoid.getRawBoneNode(name)
+                  // Normalized space takes a large z rotation to bring the arms
+                  // down (~77°); raw bones of a VRM 0.x model use ~83°.
+                  const down = hasNormalized ? (Math.PI / 2) * 0.85 : 1.45
+                  const leftArm = bone('leftUpperArm')
+                  const rightArm = bone('rightUpperArm')
+                  const head = bone('head')
+                  const spine = bone('spine')
+                  if (leftArm) {
+                    leftUpperArmRef.current = leftArm
+                    leftArm.rotation.z = -down
+                    leftArm.updateMatrixWorld()
                   }
-                })
-                primitiveHeadRef.current = null
-              }
+                  if (rightArm) {
+                    rightUpperArmRef.current = rightArm
+                    rightArm.rotation.z = down
+                    rightArm.updateMatrixWorld()
+                  }
+                  const leftForearm = bone('leftLowerArm')
+                  if (leftForearm) leftForearmRef.current = leftForearm
+                  const rightForearm = bone('rightLowerArm')
+                  if (rightForearm) rightForearmRef.current = rightForearm
+                  if (head) {
+                    headRef.current = head
+                  }
+                  if (spine) {
+                    spineRef.current = spine
+                  }
+                  baseArmZRef.current = { left: -down, right: down }
+                }
 
-              setHasVrm(true)
-              setModelLoaded(true)
-              setError(null)
-              setIsInitializing(false)
-            } else {
+                // Chest-up framing: aim at head/chest and zoom so ~55% of the
+                // (scaled) model height fills the view. Box is measured after the
+                // VRM_SCALE was applied so the distance matches the visible size.
+                const box = new THREE.Box3().setFromObject(vrm.scene)
+                const framing = computeChestUpFraming(box.min, box.max, camera.fov)
+                controls.target.set(framing.target.x, framing.target.y, framing.target.z)
+                camera.position.set(
+                  framing.cameraPosition.x,
+                  framing.cameraPosition.y,
+                  framing.cameraPosition.z,
+                )
+                camera.lookAt(controls.target)
+                controls.minDistance = 0.6
+                controls.maxDistance = 3.0
+                controls.update()
+
+                // Remove primitive head now that VRM is loaded.
+                const primitive = primitiveHeadRef.current
+                if (primitive && primitive.parent) {
+                  primitive.parent.remove(primitive)
+                  primitive.traverse((obj: THREE.Object3D) => {
+                    if (obj instanceof THREE.Mesh) {
+                      obj.geometry.dispose()
+                      if (Array.isArray(obj.material)) {
+                        obj.material.forEach((m) => m.dispose())
+                      } else if (obj.material) {
+                        obj.material.dispose()
+                      }
+                    }
+                  })
+                  primitiveHeadRef.current = null
+                }
+
+                setHasVrm(true)
+                setModelLoaded(true)
+                setError(null)
+                setIsInitializing(false)
+              } else {
+                setModelLoaded(true)
+                setIsInitializing(false)
+              }
+            } catch {
+              if (!active) return
               setModelLoaded(true)
               setIsInitializing(false)
             }
-          } catch {
+          },
+          undefined,
+          () => {
             if (!active) return
+            if (vrmLoadTimeoutRef.current) {
+              clearTimeout(vrmLoadTimeoutRef.current)
+              vrmLoadTimeoutRef.current = null
+            }
             setModelLoaded(true)
             setIsInitializing(false)
-          }
-        },
-        undefined,
-        () => {
-          if (!active) return
-          if (vrmLoadTimeoutRef.current) {
-            clearTimeout(vrmLoadTimeoutRef.current)
-            vrmLoadTimeoutRef.current = null
-          }
-          setModelLoaded(true)
-          setIsInitializing(false)
-        }
-      )
+          },
+        )
 
-      return () => {
-        active = false
+        return () => {
+          active = false
+        }
+      } catch (err) {
+        if (!active) return
+        setIsInitializing(false)
+        setTimeout(() => {
+          setError(err instanceof Error ? err.message : 'WebGL initialization failed')
+        }, 0)
       }
-    } catch (err) {
-      if (!active) return
-      setIsInitializing(false)
-      setTimeout(() => {
-        setError(err instanceof Error ? err.message : 'WebGL initialization failed')
-      }, 0)
-    }
-  },
-  // hasVrm/modelLoaded are deliberately excluded: including them recreates
-  // initThree on every VRM load state change, causing a dispose/re-init loop
-  // that makes the avatar vanish. They are read as stale values in the timeout
-  // fallback, which is acceptable — the timeout is a last-resort fallback.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [isOpen, buildPrimitiveHead]
-)
+    },
+    // hasVrm/modelLoaded are deliberately excluded: including them recreates
+    // initThree on every VRM load state change, causing a dispose/re-init loop
+    // that makes the avatar vanish. They are read as stale values in the timeout
+    // fallback, which is acceptable — the timeout is a last-resort fallback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isOpen, buildPrimitiveHead],
+  )
 
   // Initialize Three.js when the panel opens; dispose when it closes/unmounts.
   useEffect(() => {
@@ -610,10 +625,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
   `
 
   return (
-    <div
-      className={panelClass}
-      style={{ display: isOpen ? 'flex' : 'none' }}
-    >
+    <div className={panelClass} style={{ display: isOpen ? 'flex' : 'none' }}>
       {/* Backdrop click to close — closes the panel only, no TTS triggered */}
       <button
         type="button"
@@ -623,7 +635,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
       />
 
       <div
-        className="relative z-20 flex h-full w-full max-w-md lg:h-[80vh] lg:rounded-2xl bg-white/85 shadow-2xl border border-slate-200 flex-col"
+        className="relative z-20 flex h-full w-full max-w-md flex-col border border-slate-200 bg-white/85 shadow-2xl lg:h-[80vh] lg:rounded-2xl"
         role="region"
         aria-label="3D tutor avatar"
         aria-busy={isInitializing}
@@ -633,7 +645,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
           <button
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-slate-100 text-slate-700"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100"
             aria-label="Close avatar"
           >
             <svg
@@ -653,7 +665,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
 
         <div
           ref={viewportRef}
-          className="flex-1 flex items-center justify-center bg-transparent relative overflow-hidden"
+          className="relative flex flex-1 items-center justify-center overflow-hidden bg-transparent"
           aria-label="avatar viewport"
         >
           {error ? (
@@ -663,7 +675,7 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
               {isInitializing && (
                 <div className="absolute inset-0 flex items-center justify-center text-on-surface-variant/40">
                   <div className="flex flex-col items-center gap-2">
-                    <div className="w-8 h-8 border-4 border-current border-t-transparent rounded-full animate-spin" />
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-current border-t-transparent" />
                     <span className="text-xs">Loading avatar…</span>
                   </div>
                 </div>
@@ -679,12 +691,8 @@ export function AvatarView({ isOpen, onClose, lang, captionText, captionSpeaking
 
         {/* YouTube-style captions at bottom-center */}
         {captionSpeaking ? (
-          <div className="absolute bottom-24 inset-x-0 z-30 flex justify-center pointer-events-none">
-            <ClosedCaptions
-              text={captionText}
-              lang={lang}
-              speaking={captionSpeaking}
-            />
+          <div className="pointer-events-none absolute inset-x-0 bottom-24 z-30 flex justify-center">
+            <ClosedCaptions text={captionText} lang={lang} speaking={captionSpeaking} />
           </div>
         ) : null}
       </div>

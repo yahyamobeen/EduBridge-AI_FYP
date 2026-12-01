@@ -68,7 +68,9 @@ export function ClosedCaptions({ text, lang, speaking }: Props) {
       return
     }
 
-    sentenceDurationsRef.current = sentences.map((s) => Math.max(0.6, s.length / CHARS_PER_SECOND))
+    sentenceDurationsRef.current = sentences.map((s) =>
+      Math.max(0.6, s.length / CHARS_PER_SECOND),
+    )
     sentenceStartTimeRef.current = performance.now()
     setTimeout(() => setCurrentIndex(0), 0)
   }, [speaking, sentences])
@@ -128,7 +130,7 @@ export function ClosedCaptions({ text, lang, speaking }: Props) {
       aria-label="closed captions"
       aria-live="polite"
       dir={isRtl ? 'rtl' : 'ltr'}
-      className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-black/60 backdrop-blur-sm text-white ${
+      className={`inline-flex items-center justify-center gap-2 rounded-full bg-black/60 px-4 py-2 text-white backdrop-blur-sm ${
         isRtl ? 'text-end' : 'text-start'
       } max-w-[80%]`}
     >

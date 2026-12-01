@@ -44,7 +44,8 @@ vi.mock('@/lib/voice/useSpeech', async (importOriginal) => {
   return {
     ...actual,
     speak: vi.fn().mockResolvedValue(undefined),
-    useSpeech: () => useSyncExternalStore(speechStore.subscribe, speechStore.get, speechStore.get),
+    useSpeech: () =>
+      useSyncExternalStore(speechStore.subscribe, speechStore.get, speechStore.get),
   }
 })
 
@@ -371,9 +372,7 @@ describe('PhysicsChatView avatar', () => {
 
     // AvatarView must NOT mount until a query is sent.
     expect(screen.queryByRole('button', { name: /close avatar/i })).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('region', { name: '3D tutor avatar' }),
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: '3D tutor avatar' })).not.toBeInTheDocument()
   })
 
   it('toggle click again un-presses the button (aria-pressed=false)', () => {

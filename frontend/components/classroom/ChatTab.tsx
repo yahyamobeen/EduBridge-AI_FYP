@@ -323,7 +323,8 @@ function Composer({
   const dictation = useDictation({
     languageHint: locale === 'en' ? 'en' : 'ur',
     targetScript: locale === 'ur' ? 'arabic' : locale === 'ur-Latn' ? 'latin' : undefined,
-    onTranscript: (text) => setDraft((current) => [current, text].filter(Boolean).join(' ').trim()),
+    onTranscript: (text) =>
+      setDraft((current) => [current, text].filter(Boolean).join(' ').trim()),
     onError: setVoiceError,
     messages: {
       unsupported: t('micUnsupported'),
@@ -388,7 +389,10 @@ function Composer({
       <div className="mt-3 flex items-center justify-end gap-2">
         <button
           type="button"
-          onClick={() => { setVoiceError(null); dictation.toggle() }}
+          onClick={() => {
+            setVoiceError(null)
+            dictation.toggle()
+          }}
           disabled={sending || dictation.state === 'processing'}
           aria-label={dictation.state === 'recording' ? t('micStop') : t('mic')}
           title={dictation.state === 'recording' ? t('micStop') : t('mic')}
@@ -399,13 +403,19 @@ function Composer({
           }`}
         >
           {dictation.state === 'recording' && (
-            <span className="absolute inset-0 rounded-full animate-ping bg-error/30" aria-hidden="true" />
+            <span
+              className="absolute inset-0 animate-ping rounded-full bg-error/30"
+              aria-hidden="true"
+            />
           )}
-           {dictation.state === 'processing' ? (
-             <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
-           ) : (
-             <MicIcon className="h-5 w-5" />
-           )}
+          {dictation.state === 'processing' ? (
+            <span
+              className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+              aria-hidden="true"
+            />
+          ) : (
+            <MicIcon className="h-5 w-5" />
+          )}
         </button>
         <button
           type="submit"
@@ -416,10 +426,14 @@ function Composer({
         </button>
       </div>
       {dictation.state === 'processing' && (
-        <p role="status" className="mt-2 text-body-sm text-on-surface-variant">{t('transcribing')}</p>
+        <p role="status" className="mt-2 text-body-sm text-on-surface-variant">
+          {t('transcribing')}
+        </p>
       )}
       {voiceError && (
-        <div className="mt-3"><FormBanner>{voiceError}</FormBanner></div>
+        <div className="mt-3">
+          <FormBanner>{voiceError}</FormBanner>
+        </div>
       )}
       {error && (
         <div className="mt-3">

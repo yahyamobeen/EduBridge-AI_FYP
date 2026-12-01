@@ -10,8 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
-
-import edge_tts
+from typing import Any
 
 from app.voice.normalizer import ROMAN_URDU_MARKERS, is_arabic_script
 
@@ -25,6 +24,17 @@ VOICE_URDU_MALE = "ur-PK-AsadNeural"
 VOICE_URDU_FEMALE = "ur-PK-UzmaNeural"
 VOICE_ENGLISH_MALE = "en-US-GuyNeural"
 VOICE_ENGLISH_FEMALE = "en-US-JennyNeural"
+
+
+def _edge_tts() -> Any:
+    """Imports edge_tts lazily so this module loads even without the `voice` extra."""
+    try:
+        import edge_tts
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise RuntimeError(
+            "edge-tts is not installed; install the `voice` extra (`uv sync --extra voice`)."
+        ) from exc
+    return edge_tts
 
 
 def get_cache_path(text: str, voice: str) -> Path:
@@ -70,7 +80,7 @@ async def synthesize_sentence_to_bytes(text: str, voice: str | None = None) -> b
 
     # 2. Synthesize using Edge TTS
     logger.info("TTS Cache Miss - Synthesizing via %s for: %s...", chosen_voice, text[:30])
-    communicate = edge_tts.Communicate(text, chosen_voice)
+    communicate = _edge_tts().Communicate(text, chosen_voice)
     audio_chunks = []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":

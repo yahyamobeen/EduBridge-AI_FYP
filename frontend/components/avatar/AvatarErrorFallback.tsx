@@ -17,10 +17,10 @@ export function AvatarErrorFallback({ message }: Props) {
     <div
       role="status"
       aria-label="Avatar unavailable"
-      className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl border border-outline-variant/40 bg-surface-container-low"
+      className="flex flex-col items-center justify-center gap-2 rounded-xl border border-outline-variant/40 bg-surface-container-low p-4"
     >
       <AlertCircleIcon className="h-6 w-6 text-on-surface-variant" />
-      <p className="text-body-sm text-on-surface-variant text-center">{message}</p>
+      <p className="text-center text-body-sm text-on-surface-variant">{message}</p>
     </div>
   )
 }
