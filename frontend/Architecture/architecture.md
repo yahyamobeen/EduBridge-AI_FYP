@@ -557,6 +557,72 @@ line every time. Four tests passed while describing behaviour the application di
 the more dangerous kind of green. `SessionGuard` re-evaluates `onboarding_state` on every navigation and
 is what actually moves a gated or lapsed user; the suite went 289 -> 285.
 
+### AVATAR-001 — 3D tutor avatar, lip-sync and closed captions
+
+`components/avatar/` implements the 3D avatar feature for AI Tutor chatbot views
+(`tdd.md` §3.2a, `prd.md` FR-TTS). It is rendered only in `PhysicsChatView`
+(`components/tutor/PhysicsChatView.tsx`), never in the class-public `ChatTab`.
+
+**Data flow.** The TTS audio element (managed by `lib/voice/useSpeech.ts`) is exposed through a new
+`getCurrentAudioElement()` export. `speak()` truncates text to the backend's 1500-char
+`POST /voice/speak` limit at the last sentence boundary (`. ! ? ؟۔ ।`), and when
+`element.play()` rejects (e.g. `NotAllowedError` after transient user activation lapses
+during a long stream) the state goes to `'blocked'` with the clip kept, so
+`SpeakButton` shows the resume affordance and `resumeSpeech()` retries playback.
+`LipSyncEngine` connects it to a Web Audio `AnalyserNode` via
+`createMediaElementSource()`, runs a `requestAnimationFrame` loop reading RMS amplitude, and drives
+VRM 1.0 facial expressions via `vrm.expressionManager.setValue()` for visemes (`aa`, `ee`, `ih`,
+`oh`, `ou`), with a primitive jaw-mesh scale fallback when no VRM is loaded. Synced to within
+±40ms of audio playback via RAF. Closed captions (`ClosedCaptions`) subscribe to `useSpeech()`
+state and show sentence-split chunks in sync with the currently speaking message, rendered as
+YouTube-style subtitles at the bottom-center of the viewport with LTR (`en`, `ur-Latn`) / RTL
+(`ur`) rendering via logical Tailwind and `dir` attributes. Raw Markdown syntax is stripped before
+display.
+
+**Components:**
+- `AvatarToggle` (`components/avatar/AvatarToggle.tsx`) — icon-only toggle button (`aria-label`,
+  `aria-pressed`, `title`), no visible text.
+- `AvatarView` (`components/avatar/AvatarView.tsx`) — Three.js canvas mounted inside the panel's
+  viewport element (not the overlay), with `OrbitControls`, loads `Avatar.vrm` via
+  `VRMLoaderPlugin` or falls back to a stylized primitive head/face with animated jaw mesh. On
+  VRM load, poses `leftUpperArm`/`rightUpperArm` down out of the T-pose via the normalized humanoid
+  bones (raw-bone fallback), frames the model chest-up with headroom so the hair stays in frame
+  (`computeChestUpFraming` on the bounding box: frame covers the top 75% plus 6% headroom), calls
+  `vrm.update(delta)` each frame, and runs procedural body language from `avatarMotion.ts`
+  (`applyIdlePose`: head sway/pitch, spine breathing, arm drift, forearm hand motion; nod while
+  speaking; plus blinking via `expressionManager`; `applySpeakingGesture`: alternating forearm
+  lift while TTS plays, touching only arm bones so it composes with lip-sync). Full WebGL disposal on unmount/close (canvas removed,
+  `renderer.dispose()` + `forceContextLoss()`). Error fallback via `AvatarErrorFallback`.
+  Accepts `autoSpeakId`/`autoSpeakText` and starts `speak()` for that message exactly once the
+  model is loaded.
+- `LipSyncEngine` (`components/avatar/LipSyncEngine.ts`) — Web Audio `AnalyserNode` + RMS
+  amplitude-to-viseme mapping; drives VRM `expressionManager` for visemes, primitive jaw-mesh
+  scale fallback. Resets all expressions to 0 when speech ends.
+- `ClosedCaptions` (`components/avatar/ClosedCaptions.tsx`) — YouTube-style bottom-center pill
+  captions, sentence-split, driven by the shared audio element's `currentTime` NORMALIZED to the
+  clip's real `duration` (chars/14s estimate only sets the proportions, so captions track the
+  actual speech for the whole clip), LTR/RTL, Markdown stripped.
+- `AvatarErrorFallback` (`components/avatar/AvatarErrorFallback.tsx`) — shown when WebGL or the
+  model fails; TTS audio continues uninterrupted.
+- `avatarMotion.ts` (`components/avatar/avatarMotion.ts`) — pure, unit-tested helpers:
+  `computeChestUpFraming` (chest-up camera/target from the VRM bounding box, with headroom above
+  the box top so hair is never cropped) and `applyIdlePose` / `applySpeakingGesture` (head
+  sway/pitch, breathing, arm drift, forearm hand motion, alternating speaking gesture;
+  null-safe for the primitive fallback).
+
+**Dependencies:** `three`, `@pixiv/three-vrm` (all in `frontend/package.json`).
+Asset: `public/Avatar.vrm` (optional — graceful fallback to primitive head when absent).
+
+**Positioning:** a white translucent (`bg-white/40` overlay, `bg-white/85` panel) modal centered
+on screen (`items-center justify-center`, `max-w-md`, `lg:h-[80vh] lg:rounded-2xl`); the canvas
+background is transparent so the panel shows through. Each assistant message also has an
+`avatarRead` icon button next to `SpeakButton` that opens this window and reads that answer once
+the avatar is loaded.
+
+No new backend endpoints are required; lip-sync is derived client-side from the existing
+`POST /voice/speak` audio stream.
+
+
 What it was, recorded so nobody rebuilds it: an in-memory router serving 18 endpoints from eight
 seeded accounts that all shared one password, plus magic strings — `verify-<user-id>` **minted a
 session from a URL with no password**, `123456` passed any two-factor challenge, and `BKUP0000` was a
